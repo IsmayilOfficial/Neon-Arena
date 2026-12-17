@@ -940,6 +940,8 @@ class NeonArenaApp {
         this.audio.playFlagEvent(ev.action === 'captured');
       } else if (ev.type === 'wave') {
         this.audio.playWaveAlert(ev.boss);
+      } else if (ev.type === 'killstreak' && ev.playerId === this.localPlayerId) {
+        this.audio.playKillstreak(ev.tier);
       }
     }
   }

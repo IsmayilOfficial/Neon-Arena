@@ -103,6 +103,7 @@ export class GameRoom {
   flags: FlagState[] = [];
   killFeed: KillFeedEntry[] = [];
   pendingEvents: GameEvent[] = [];
+  killStreaks = new Map<string, { streak: number; multi: number; timer: number }>();
 
   nextProjId = 1;
   nextGrenadeId = 1;
@@ -127,6 +128,7 @@ export class GameRoom {
     this.grenades = [];
     this.pendingEvents = [];
     this.killFeed = [];
+    this.killStreaks.clear();
     this.teamScores = { alpha: 0, bravo: 0 };
     this.winnerText = null;
     this.wave = 0;
@@ -268,6 +270,7 @@ export class GameRoom {
     this.inputQueues.delete(id);
     this.latestInputs.delete(id);
     this.prevFireHeld.delete(id);
+    this.killStreaks.delete(id);
     this.prevInteractHeld.delete(id);
     this.prevSwapHeld.delete(id);
     this.prevGrenadeHeld.delete(id);
@@ -549,6 +552,13 @@ export class GameRoom {
 
       this.stepHazards(dt);
       this.stepBarrels(dt);
+
+      for (const ks of this.killStreaks.values()) {
+        if (ks.timer > 0) {
+          ks.timer = Math.max(0, ks.timer - dt);
+          if (ks.timer === 0) ks.multi = 0;
+        }
+      }
 
       const playerList = Array.from(this.players.values());
 
@@ -1380,6 +1390,7 @@ export class GameRoom {
     victim.lastKillerId = hasEnemyKiller ? killer.id : null;
     victim.respawnTimer = RESPAWN_TIME;
     this.dropCarriedFlag(victim.id);
+    this.killStreaks.delete(victim.id);
 
     if (killer && !isSelfKill) {
       killer.kills += 1;
@@ -1387,6 +1398,38 @@ export class GameRoom {
       if (this.config.mode === 'tdm') {
         if (killer.team === 1) this.teamScores.alpha += 1;
         else if (killer.team === 2) this.teamScores.bravo += 1;
+      }
+
+      let ks = this.killStreaks.get(killer.id);
+      if (!ks) {
+        ks = { streak: 0, multi: 0, timer: 0 };
+        this.killStreaks.set(killer.id, ks);
+      }
+      ks.streak += 1;
+      ks.multi = ks.timer > 0 ? ks.multi + 1 : 1;
+      ks.timer = 4.5;
+
+      let label: string | null = null;
+      let tier = 0;
+      if (ks.multi === 2) {
+        label = 'DOUBLE KILL';
+        tier = 1;
+      } else if (ks.multi === 3) {
+        label = 'TRIPLE KILL';
+        tier = 2;
+      } else if (ks.multi >= 4 || (ks.streak >= 5 && ks.streak % 5 === 0)) {
+        label = 'RAMPAGE';
+        tier = 3;
+      }
+
+      if (label && tier > 0) {
+        this.pendingEvents.push({
+          type: 'killstreak',
+          playerId: killer.id,
+          playerName: killer.name,
+          label,
+          tier,
+        });
       }
     } else if (isSelfKill) {
       victim.score = Math.max(0, victim.score - 50);

@@ -404,6 +404,38 @@ export class RetroAudio {
     }
   }
 
+  playKillstreak(tier: number): void {
+    if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    if (tier <= 1) {
+      // Double Kill: crisp 2-note ascending synth chime
+      this.tone('triangle', 523.25, 540, 0.09, 0.18, t);
+      this.tone('sawtooth', 523.25, 530, 0.07, 0.07, t);
+      this.tone('triangle', 783.99, 800, 0.18, 0.2, t + 0.085);
+      this.tone('sawtooth', 783.99, 790, 0.16, 0.08, t + 0.085);
+    } else if (tier === 2) {
+      // Triple Kill: 3-note higher power arpeggio
+      const notes = [587.33, 880.0, 1174.66];
+      notes.forEach((freq, i) => {
+        const start = t + i * 0.08;
+        const dur = i === notes.length - 1 ? 0.24 : 0.09;
+        this.tone('sawtooth', freq, freq * 1.02, dur, 0.1, start);
+        this.tone('triangle', freq * 0.5, freq * 0.5, dur, 0.16, start);
+      });
+    } else {
+      // Rampage: 4-note ascending neon fanfare with bass punch + shimmer
+      const notes = [659.25, 987.77, 1318.51, 1661.22];
+      this.tone('sine', 164.81, 110, 0.22, 0.24, t);
+      notes.forEach((freq, i) => {
+        const start = t + i * 0.072;
+        const dur = i === notes.length - 1 ? 0.34 : 0.085;
+        this.tone('sawtooth', freq, freq * 1.015, dur, 0.11, start);
+        this.tone('square', freq * 0.5, freq * 0.5, dur, 0.08, start);
+      });
+      this.tone('triangle', 1975.53, 1975.53, 0.28, 0.1, t + 0.22);
+    }
+  }
+
   private tone(
     type: OscillatorType,
     freqStart: number,

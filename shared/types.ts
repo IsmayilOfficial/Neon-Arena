@@ -178,6 +178,7 @@ export type GameEvent =
   | { type: 'explosion'; x: number; y: number; radius: number; color: string }
   | { type: 'melee'; x: number; y: number; angle: number; ownerId: string; hit: boolean }
   | { type: 'death'; x: number; y: number; victimId: string; killerId: string; killerName?: string; weapon: string }
+  | { type: 'killstreak'; playerId: string; playerName: string; label: string; tier: number }
   | { type: 'pickup'; x: number; y: number; playerId: string; label: string }
   | { type: 'flag'; team: 1 | 2; action: 'taken' | 'dropped' | 'returned' | 'captured'; actorName: string }
   | { type: 'wave'; wave: number; boss: boolean };

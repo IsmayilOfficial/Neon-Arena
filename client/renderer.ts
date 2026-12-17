@@ -203,6 +203,7 @@ export class ArenaRenderer {
   damageVignette = 0;
   bannerText: string | null = null;
   bannerTimer = 0;
+  private streakBanner: { label: string; tier: number; life: number; maxLife: number } | null = null;
   private deathCam: DeathCamState | null = null;
 
   private particles: Particle[] = [];
@@ -241,6 +242,7 @@ export class ArenaRenderer {
 
   clearDeathCam(): void {
     this.deathCam = null;
+    this.streakBanner = null;
     this.playerVisuals.clear();
     this.deathBursts = [];
     this.casings = [];
@@ -817,6 +819,18 @@ export class ArenaRenderer {
           ev.boss ? `WAVE ${ev.wave} — OVERLORD BOSS INBOUND` : `WAVE ${ev.wave}`,
           2.6
         );
+      } else if (ev.type === 'killstreak') {
+        if (ev.playerId === localPlayerId) {
+          this.streakBanner = {
+            label: ev.label,
+            tier: ev.tier,
+            life: 2.1,
+            maxLife: 2.1,
+          };
+          this.addShake(ev.tier >= 3 ? 0.24 : 0.12);
+        } else if (ev.tier >= 3) {
+          this.showBanner(`${ev.playerName} IS ON A RAMPAGE!`, 2.2);
+        }
       }
     }
 
@@ -952,6 +966,10 @@ export class ArenaRenderer {
     if (this.bannerTimer > 0) {
       this.bannerTimer = Math.max(0, this.bannerTimer - dt);
       if (this.bannerTimer === 0) this.bannerText = null;
+    }
+    if (this.streakBanner) {
+      this.streakBanner.life = Math.max(0, this.streakBanner.life - dt);
+      if (this.streakBanner.life === 0) this.streakBanner = null;
     }
 
     for (const vis of this.playerVisuals.values()) {
@@ -1652,6 +1670,47 @@ export class ArenaRenderer {
       ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'center';
       ctx.fillText(this.bannerText, CANVAS_WIDTH / 2, 45);
+    }
+
+    // Killstreak announcement banner (Double Kill / Triple Kill / Rampage)
+    if (this.streakBanner) {
+      const sb = this.streakBanner;
+      const age = sb.maxLife - sb.life;
+      const pop = age < 0.14 ? 1.28 - (age / 0.14) * 0.28 : 1;
+      const alpha = Math.min(1, sb.life / 0.32, age / 0.06);
+      const y = this.bannerText ? 68 : 54;
+      const accent = sb.tier >= 3 ? '#fb7185' : sb.tier === 2 ? '#fbbf24' : '#22d3ee';
+      const textFill = sb.tier >= 3 ? '#fde047' : sb.tier === 2 ? '#fef3c7' : '#cffafe';
+      const subLabel = sb.tier >= 3 ? 'UNSTOPPABLE' : sb.tier === 2 ? 'MULTI-KILL' : 'STREAK';
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(CANVAS_WIDTH / 2, y);
+      ctx.scale(pop, pop);
+
+      const boxW = sb.tier >= 3 ? 148 : 128;
+      const boxH = 22;
+      ctx.fillStyle = 'rgba(9, 13, 20, 0.88)';
+      ctx.fillRect(-boxW / 2, -boxH / 2, boxW, boxH);
+
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(-boxW / 2 + 0.5, -boxH / 2 + 0.5, boxW - 1, boxH - 1);
+
+      // Side accent pips
+      ctx.fillStyle = accent;
+      ctx.fillRect(-boxW / 2, -boxH / 2, 3, boxH);
+      ctx.fillRect(boxW / 2 - 3, -boxH / 2, 3, boxH);
+
+      ctx.font = 'bold 5.5px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = accent;
+      ctx.fillText(subLabel, 0, -2.5);
+
+      ctx.font = 'bold 10px monospace';
+      ctx.fillStyle = textFill;
+      ctx.fillText(sb.label, 0, 7.5);
+      ctx.restore();
     }
 
     // Dynamic crosshair & hit-marker
