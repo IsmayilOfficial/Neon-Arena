@@ -1,0 +1,1777 @@
+import { MAPS } from '../shared/maps.ts';
+import {
+  applyDamageToPlayer,
+  getDefaultMaxShield,
+  resolveCircleAABB,
+  sanitizeInput,
+  segmentHitsCircle,
+  stepGrenade,
+  stepPlayerMovement,
+  stepPlayerVitals,
+} from '../shared/simulation.ts';
+import { segmentIntersectsAABB, SpatialGrid } from '../shared/spatial.ts';
+import {
+  DEATH_CAM_TIME,
+  MAX_GRENADES,
+  MAX_HP,
+  MAX_OVERSHIELD,
+  PLAYER_RADIUS,
+  RESPAWN_TIME,
+  TICK_DT,
+} from '../shared/types.ts';
+import type {
+  BarrelState,
+  EnemyArchetype,
+  FlagState,
+  GameEvent,
+  GrenadeState,
+  HazardState,
+  InputFrame,
+  KillFeedEntry,
+  MapDefinition,
+  PickupState,
+  PlayerState,
+  ProjectileState,
+  Rect,
+  RoomConfig,
+  TeamId,
+  WeaponId,
+  WorldSnapshot,
+} from '../shared/types.ts';
+import { createWeaponSlot, GRENADE_CONFIG, MELEE_CONFIG, WEAPONS } from '../shared/weapons.ts';
+import { computeBotInput, createBotMemory } from './botAI.ts';
+import type { BotMemory } from './botAI.ts';
+
+const BOT_NAMES = [
+  'VORTEX',
+  'KESTREL',
+  'CIPHER',
+  'VALKYRIE',
+  'DRIFT',
+  'SPECTRE',
+  'NOMAD',
+  'COBALT',
+  'FALCON',
+  'SOLARIS',
+  'VECTOR',
+  'PULSE',
+];
+
+const PICKUP_RESPAWN: Record<string, number> = {
+  weapon: 14,
+  ammo: 10,
+  health: 12,
+  speed: 18,
+  overshield: 24,
+};
+
+const BARREL_RADIUS = 10;
+const BARREL_MAX_HP = 45;
+const BARREL_RESPAWN_TIME = 20;
+const HAZARD_HIT_COOLDOWN = 0.55;
+
+export class GameRoom {
+  readonly code: string;
+  config: RoomConfig;
+  map: MapDefinition;
+  grid: SpatialGrid;
+
+  phase: 'lobby' | 'playing' | 'ended' = 'lobby';
+  tick = 0;
+  timeLeft = 300;
+  scoreLimit = 15;
+  teamScores = { alpha: 0, bravo: 0 };
+  winnerText: string | null = null;
+
+  players = new Map<string, PlayerState>();
+  inputQueues = new Map<string, InputFrame[]>();
+  latestInputs = new Map<string, InputFrame>();
+  prevFireHeld = new Map<string, boolean>();
+  prevInteractHeld = new Map<string, boolean>();
+  prevSwapHeld = new Map<string, boolean>();
+  prevGrenadeHeld = new Map<string, boolean>();
+  prevMeleeHeld = new Map<string, boolean>();
+  botMemories = new Map<string, BotMemory>();
+
+  projectiles: ProjectileState[] = [];
+  grenades: GrenadeState[] = [];
+  pickups: PickupState[] = [];
+  barrels: BarrelState[] = [];
+  hazards: HazardState[] = [];
+  hazardDir = new Map<string, 1 | -1>();
+  hazardHitCooldowns = new Map<string, number>();
+  flags: FlagState[] = [];
+  killFeed: KillFeedEntry[] = [];
+  pendingEvents: GameEvent[] = [];
+
+  nextProjId = 1;
+  nextGrenadeId = 1;
+  nextKillId = 1;
+  nextBotIdx = 1;
+
+  // Survival mode wave state
+  wave = 0;
+  waveSpawnQueue: EnemyArchetype[] = [];
+  waveCooldown = 0;
+
+  constructor(code: string, config: RoomConfig) {
+    this.code = code;
+    this.config = { ...config };
+    this.map = MAPS[config.mapId];
+    this.grid = new SpatialGrid(this.map.width, this.map.height, this.map.walls, 64);
+    this.resetWorldObjects();
+  }
+
+  private resetWorldObjects(): void {
+    this.projectiles = [];
+    this.grenades = [];
+    this.pendingEvents = [];
+    this.killFeed = [];
+    this.teamScores = { alpha: 0, bravo: 0 };
+    this.winnerText = null;
+    this.wave = 0;
+    this.waveSpawnQueue = [];
+    this.waveCooldown = 0;
+
+    this.scoreLimit =
+      this.config.mode === 'ffa'
+        ? 15
+        : this.config.mode === 'tdm'
+        ? 25
+        : this.config.mode === 'ctf'
+        ? 3
+        : 999;
+
+    this.timeLeft = this.config.mode === 'survival' ? 0 : 300;
+
+    this.pickups = this.map.pickups.map((p) => ({
+      id: p.id,
+      type: p.type,
+      weaponId: p.weaponId,
+      x: p.x,
+      y: p.y,
+      active: true,
+      respawnTimer: 0,
+    }));
+
+    this.barrels = this.map.barrels.map((b) => ({
+      id: b.id,
+      x: b.x,
+      y: b.y,
+      hp: BARREL_MAX_HP,
+      maxHp: BARREL_MAX_HP,
+      radius: BARREL_RADIUS,
+      active: true,
+      respawnTimer: 0,
+      hitFlashTimer: 0,
+    }));
+
+    this.hazardDir.clear();
+    this.hazardHitCooldowns.clear();
+    this.hazards = this.map.hazards.map((h) => {
+      const dx = h.x2 - h.x1;
+      const dy = h.y2 - h.y1;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      this.hazardDir.set(h.id, 1);
+      return {
+        id: h.id,
+        x: h.x1,
+        y: h.y1,
+        w: h.w,
+        h: h.h,
+        vx: (dx / len) * h.speed,
+        vy: (dy / len) * h.speed,
+        x1: h.x1,
+        y1: h.y1,
+        x2: h.x2,
+        y2: h.y2,
+        kind: h.kind,
+      };
+    });
+
+    this.flags =
+      this.config.mode === 'ctf'
+        ? [
+            {
+              team: 1,
+              x: this.map.flags.alpha.x,
+              y: this.map.flags.alpha.y,
+              homeX: this.map.flags.alpha.x,
+              homeY: this.map.flags.alpha.y,
+              carrierId: null,
+              droppedTimer: 0,
+              isHome: true,
+            },
+            {
+              team: 2,
+              x: this.map.flags.bravo.x,
+              y: this.map.flags.bravo.y,
+              homeX: this.map.flags.bravo.x,
+              homeY: this.map.flags.bravo.y,
+              carrierId: null,
+              droppedTimer: 0,
+              isHome: true,
+            },
+          ]
+        : [];
+  }
+
+  addHumanPlayer(id: string, name: string): PlayerState {
+    const team = this.assignTeam(false);
+    const spawn = this.pickSpawn(team);
+    const player: PlayerState = {
+      id,
+      name: name.slice(0, 16) || 'MERC',
+      team,
+      isBot: false,
+      x: spawn.x,
+      y: spawn.y,
+      vx: 0,
+      vy: 0,
+      aimAngle: 0,
+      hp: MAX_HP,
+      maxHp: MAX_HP,
+      shield: getDefaultMaxShield(false),
+      maxShield: getDefaultMaxShield(false),
+      alive: true,
+      deathCamTimer: 0,
+      lastKillerId: null,
+      respawnTimer: 0,
+      spawnShieldTimer: 1.0,
+      lastDamagedTimer: 10,
+      weapons: [createWeaponSlot('assault_rifle'), createWeaponSlot('pistol')],
+      activeSlot: 0,
+      reloadTimer: 0,
+      fireCooldown: 0,
+      meleeCooldown: 0,
+      grenades: MAX_GRENADES,
+      grenadeCooldown: 0,
+      speedBoostTimer: 0,
+      hitFlashTimer: 0,
+      kills: 0,
+      deaths: 0,
+      captures: 0,
+      score: 0,
+      ping: 0,
+      connected: true,
+      lastProcessedSeq: 0,
+    };
+    this.players.set(id, player);
+    this.inputQueues.set(id, []);
+    this.syncBotsToTarget();
+    return player;
+  }
+
+  removePlayer(id: string): void {
+    this.dropCarriedFlag(id);
+    this.players.delete(id);
+    this.inputQueues.delete(id);
+    this.latestInputs.delete(id);
+    this.prevFireHeld.delete(id);
+    this.prevInteractHeld.delete(id);
+    this.prevSwapHeld.delete(id);
+    this.prevGrenadeHeld.delete(id);
+    this.prevMeleeHeld.delete(id);
+    this.botMemories.delete(id);
+    this.clearHazardCooldownsForPlayer(id);
+    this.syncBotsToTarget();
+  }
+
+  private clearHazardCooldownsForPlayer(playerId: string): void {
+    const suffix = `:${playerId}`;
+    for (const key of this.hazardHitCooldowns.keys()) {
+      if (key.endsWith(suffix)) {
+        this.hazardHitCooldowns.delete(key);
+      }
+    }
+  }
+
+  switchTeam(id: string, team: TeamId): void {
+    const p = this.players.get(id);
+    if (!p || p.isBot) return;
+    if (this.config.mode === 'ffa') {
+      p.team = 0;
+      return;
+    }
+    if (this.config.mode === 'survival') {
+      p.team = 1;
+      return;
+    }
+    if (team === 1 || team === 2) {
+      this.dropCarriedFlag(id);
+      p.team = team;
+      const sp = this.pickSpawn(team);
+      p.x = sp.x;
+      p.y = sp.y;
+    }
+  }
+
+  private assignTeam(isEnemyWaveBot: boolean): TeamId {
+    if (this.config.mode === 'survival') return isEnemyWaveBot ? 2 : 1;
+    if (this.config.mode === 'ffa') return 0;
+    let alpha = 0;
+    let bravo = 0;
+    for (const p of this.players.values()) {
+      if (p.team === 1) alpha++;
+      else if (p.team === 2) bravo++;
+    }
+    return alpha <= bravo ? 1 : 2;
+  }
+
+  syncBotsToTarget(): void {
+    if (this.config.mode === 'survival') {
+      // Remove non-wave arena bots; survival wave bots are managed by wave spawner
+      for (const [id, p] of this.players.entries()) {
+        if (p.isBot && !p.botRole) {
+          this.players.delete(id);
+          this.botMemories.delete(id);
+        }
+      }
+      return;
+    }
+
+    const humans = Array.from(this.players.values()).filter((p) => !p.isBot);
+    if (humans.length === 0) {
+      // Clear bots when room is empty of humans
+      for (const [id, p] of this.players.entries()) {
+        if (p.isBot) {
+          this.players.delete(id);
+          this.botMemories.delete(id);
+        }
+      }
+      return;
+    }
+
+    const desiredTotal = Math.min(this.config.maxPlayers, Math.max(humans.length, this.config.targetBots));
+    let currentBots = Array.from(this.players.values()).filter((p) => p.isBot);
+
+    while (this.players.size < desiredTotal) {
+      const botId = `bot_${this.nextBotIdx++}`;
+      const team = this.assignTeam(false);
+      const spawn = this.pickSpawn(team);
+      const secondary: WeaponId =
+        Math.random() < 0.35 ? 'shotgun' : Math.random() < 0.65 ? 'pistol' : 'plasma_launcher';
+      const bot: PlayerState = {
+        id: botId,
+        name: BOT_NAMES[(this.nextBotIdx + Math.floor(Math.random() * 4)) % BOT_NAMES.length],
+        team,
+        isBot: true,
+        x: spawn.x,
+        y: spawn.y,
+        vx: 0,
+        vy: 0,
+        aimAngle: 0,
+        hp: MAX_HP,
+        maxHp: MAX_HP,
+        shield: getDefaultMaxShield(true),
+        maxShield: getDefaultMaxShield(true),
+        alive: true,
+        deathCamTimer: 0,
+        lastKillerId: null,
+        respawnTimer: 0,
+        spawnShieldTimer: 0.8,
+        lastDamagedTimer: 10,
+        weapons: [createWeaponSlot('assault_rifle'), createWeaponSlot(secondary)],
+        activeSlot: 0,
+        reloadTimer: 0,
+        fireCooldown: 0,
+        meleeCooldown: 0,
+        grenades: MAX_GRENADES,
+        grenadeCooldown: 0,
+        speedBoostTimer: 0,
+        hitFlashTimer: 0,
+        kills: 0,
+        deaths: 0,
+        captures: 0,
+        score: 0,
+        ping: 0,
+        connected: true,
+        lastProcessedSeq: 0,
+      };
+      this.players.set(botId, bot);
+      this.botMemories.set(botId, createBotMemory());
+      currentBots.push(bot);
+    }
+
+    while (this.players.size > desiredTotal && currentBots.length > 0) {
+      const victim = currentBots.pop()!;
+      this.dropCarriedFlag(victim.id);
+      this.players.delete(victim.id);
+      this.botMemories.delete(victim.id);
+    }
+  }
+
+  startMatch(): void {
+    this.resetWorldObjects();
+    this.phase = 'playing';
+
+    // Remove stale wave enemies
+    for (const [id, p] of this.players.entries()) {
+      if (p.isBot && p.botRole) {
+        this.players.delete(id);
+        this.botMemories.delete(id);
+      }
+    }
+
+    this.syncBotsToTarget();
+
+    for (const p of this.players.values()) {
+      this.respawnPlayer(p, true);
+      p.kills = 0;
+      p.deaths = 0;
+      p.captures = 0;
+      p.score = 0;
+    }
+
+    if (this.config.mode === 'survival') {
+      this.startNextWave();
+    }
+  }
+
+  private startNextWave(): void {
+    this.wave += 1;
+    const isBossWave = this.wave % 5 === 0;
+    const queue: EnemyArchetype[] = [];
+
+    const chaserCount = 2 + Math.floor(this.wave * 1.1);
+    const shooterCount = 1 + Math.floor(this.wave * 0.75);
+    const tankCount = this.wave >= 2 ? Math.floor(this.wave / 2) : 0;
+
+    for (let i = 0; i < chaserCount; i++) queue.push('chaser');
+    for (let i = 0; i < shooterCount; i++) queue.push('shooter');
+    for (let i = 0; i < tankCount; i++) queue.push('tank');
+    if (isBossWave) queue.push('boss');
+
+    this.waveSpawnQueue = queue;
+    this.waveCooldown = 1.5;
+    this.pendingEvents.push({ type: 'wave', wave: this.wave, boss: isBossWave });
+  }
+
+  private spawnSurvivalEnemy(role: EnemyArchetype): void {
+    const botId = `wave_${this.wave}_${this.nextBotIdx++}`;
+    const spawn = this.pickSpawn(2);
+    const hp = role === 'chaser' ? 55 : role === 'shooter' ? 85 : role === 'tank' ? 180 : 460;
+    const shield = getDefaultMaxShield(true, role);
+    const weaponPrimary: WeaponId =
+      role === 'chaser'
+        ? 'pistol'
+        : role === 'shooter'
+        ? 'assault_rifle'
+        : role === 'tank'
+        ? 'plasma_launcher'
+        : 'assault_rifle';
+
+    const name =
+      role === 'boss'
+        ? `OVERLORD MK-${this.wave / 5}`
+        : role === 'tank'
+        ? 'IRONCLAD'
+        : role === 'shooter'
+        ? 'RAIDER'
+        : 'STALKER';
+
+    const bot: PlayerState = {
+      id: botId,
+      name,
+      team: 2,
+      isBot: true,
+      botRole: role,
+      x: spawn.x,
+      y: spawn.y,
+      vx: 0,
+      vy: 0,
+      aimAngle: 0,
+      hp,
+      maxHp: hp,
+      shield,
+      maxShield: shield,
+      alive: true,
+      deathCamTimer: 0,
+      lastKillerId: null,
+      respawnTimer: 0,
+      spawnShieldTimer: 0.4,
+      lastDamagedTimer: 10,
+      weapons: [createWeaponSlot(weaponPrimary), createWeaponSlot('shotgun')],
+      activeSlot: 0,
+      reloadTimer: 0,
+      fireCooldown: 0,
+      meleeCooldown: 0,
+      grenades: 0,
+      grenadeCooldown: 0,
+      speedBoostTimer: 0,
+      hitFlashTimer: 0,
+      kills: 0,
+      deaths: 0,
+      captures: 0,
+      score: 0,
+      ping: 0,
+      connected: true,
+      lastProcessedSeq: 0,
+      bossPhase: role === 'boss' ? 'idle' : undefined,
+      bossPhaseTimer: role === 'boss' ? 1.5 : undefined,
+    };
+
+    this.players.set(botId, bot);
+    this.botMemories.set(botId, createBotMemory());
+  }
+
+  queueInput(playerId: string, raw: InputFrame): void {
+    const q = this.inputQueues.get(playerId);
+    const player = this.players.get(playerId);
+    if (!q || !player) return;
+    const clean = sanitizeInput(raw);
+    if (clean.seq <= player.lastProcessedSeq) return;
+    if (q.length > 0 && clean.seq <= q[q.length - 1].seq) return;
+    if (q.length < 10) {
+      q.push(clean);
+    }
+  }
+
+  stepTick(): WorldSnapshot {
+    this.tick += 1;
+    const dt = TICK_DT;
+    this.pendingEvents = [];
+
+    const hasConnectedHuman = Array.from(this.players.values()).some(
+      (p) => !p.isBot && p.connected
+    );
+
+    if (this.phase === 'playing' && hasConnectedHuman) {
+      // Match timer (PvP modes)
+      if (this.config.mode !== 'survival') {
+        this.timeLeft = Math.max(0, this.timeLeft - dt);
+        if (this.timeLeft <= 0) {
+          this.endMatchByTimer();
+        }
+      } else {
+        this.stepSurvivalDirector(dt);
+      }
+
+      this.stepHazards(dt);
+      this.stepBarrels(dt);
+
+      const playerList = Array.from(this.players.values());
+
+      // Process player inputs & movement
+      for (const p of playerList) {
+        if (!p.alive) {
+          if (p.deathCamTimer > 0) {
+            p.deathCamTimer = Math.max(0, p.deathCamTimer - dt);
+            continue;
+          }
+          p.respawnTimer -= dt;
+          if (p.respawnTimer <= 0) {
+            // Wave enemies don't respawn; they get pruned
+            if (p.isBot && p.botRole) {
+              this.players.delete(p.id);
+              this.botMemories.delete(p.id);
+              continue;
+            }
+            this.respawnPlayer(p, false);
+          }
+          continue;
+        }
+
+        let input: InputFrame;
+        let bossRadial = false;
+
+        if (p.isBot) {
+          const mem = this.botMemories.get(p.id) ?? createBotMemory();
+          this.botMemories.set(p.id, mem);
+          const ai = computeBotInput(
+            p,
+            mem,
+            playerList,
+            this.pickups,
+            this.flags,
+            this.config.mode,
+            this.map,
+            this.grid,
+            dt
+          );
+          input = ai.input;
+          bossRadial = Boolean(ai.bossRadialFire);
+        } else {
+          const q = this.inputQueues.get(p.id);
+          if (q && q.length > 0) {
+            input = q.shift()!;
+            this.latestInputs.set(p.id, input);
+          } else {
+            input = this.latestInputs.get(p.id) ?? {
+              seq: p.lastProcessedSeq,
+              tick: this.tick,
+              moveX: 0,
+              moveY: 0,
+              aimAngle: p.aimAngle,
+              fire: false,
+              reload: false,
+              swap: false,
+              grenade: false,
+              melee: false,
+              interact: false,
+            };
+            // Don't auto-repeat one-shot edge actions if packet dropped
+            input = { ...input, swap: false, grenade: false, melee: false, interact: false };
+          }
+          p.lastProcessedSeq = Math.max(p.lastProcessedSeq, input.seq);
+        }
+
+        p.aimAngle = input.aimAngle;
+        this.stepPlayerCooldowns(p, dt);
+        stepPlayerVitals(p, dt);
+        stepPlayerMovement(
+          p,
+          input,
+          dt,
+          this.grid,
+          this.map.width,
+          this.map.height,
+          this.barrels,
+          this.hazards
+        );
+
+        if (bossRadial) {
+          this.fireBossRadialBarrage(p);
+        }
+
+        this.processPlayerActions(p, input);
+      }
+
+      this.stepProjectiles(dt);
+      this.stepGrenades(dt);
+      this.stepPickups(dt);
+      this.stepFlags(dt);
+      this.checkWinConditions();
+    }
+
+    return this.buildSnapshot();
+  }
+
+  private stepSurvivalDirector(dt: number): void {
+    const humansAlive = Array.from(this.players.values()).some((p) => !p.isBot && p.alive);
+    const humansPresent = Array.from(this.players.values()).some((p) => !p.isBot);
+    if (humansPresent && !humansAlive) {
+      this.phase = 'ended';
+      this.winnerText = `SQUAD WIPED ON WAVE ${this.wave}`;
+      return;
+    }
+
+    const activeEnemies = Array.from(this.players.values()).filter(
+      (p) => p.isBot && p.botRole && p.alive
+    ).length;
+
+    if (this.waveSpawnQueue.length > 0) {
+      this.waveCooldown -= dt;
+      if (this.waveCooldown <= 0 && activeEnemies < 8) {
+        const nextRole = this.waveSpawnQueue.shift()!;
+        this.spawnSurvivalEnemy(nextRole);
+        this.waveCooldown = 0.75;
+      }
+    } else if (activeEnemies === 0) {
+      // Respawn fallen human squadmates between waves
+      for (const p of this.players.values()) {
+        if (!p.isBot && !p.alive) {
+          this.respawnPlayer(p, false);
+        }
+      }
+      this.startNextWave();
+    }
+  }
+
+  private stepPlayerCooldowns(p: PlayerState, dt: number): void {
+    if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+    if (p.meleeCooldown > 0) p.meleeCooldown = Math.max(0, p.meleeCooldown - dt);
+    if (p.grenadeCooldown > 0) p.grenadeCooldown = Math.max(0, p.grenadeCooldown - dt);
+
+    if (p.reloadTimer > 0) {
+      p.reloadTimer -= dt;
+      if (p.reloadTimer <= 0) {
+        p.reloadTimer = 0;
+        const slot = p.weapons[p.activeSlot];
+        const cfg = WEAPONS[slot.id];
+        const need = cfg.magSize - slot.mag;
+        const take = Math.min(need, slot.reserve);
+        slot.mag += take;
+        slot.reserve -= take;
+      }
+    }
+  }
+
+  private processPlayerActions(p: PlayerState, input: InputFrame): void {
+    const wasFire = this.prevFireHeld.get(p.id) ?? false;
+    const wasSwap = this.prevSwapHeld.get(p.id) ?? false;
+    const wasGrenade = this.prevGrenadeHeld.get(p.id) ?? false;
+    const wasMelee = this.prevMeleeHeld.get(p.id) ?? false;
+    const wasInteract = this.prevInteractHeld.get(p.id) ?? false;
+
+    this.prevFireHeld.set(p.id, input.fire);
+    this.prevSwapHeld.set(p.id, input.swap);
+    this.prevGrenadeHeld.set(p.id, input.grenade);
+    this.prevMeleeHeld.set(p.id, input.melee);
+    this.prevInteractHeld.set(p.id, input.interact);
+
+    // Weapon swap (cancels active reload)
+    if (input.swap && !wasSwap) {
+      p.activeSlot = p.activeSlot === 0 ? 1 : 0;
+      p.reloadTimer = 0;
+      p.fireCooldown = Math.min(p.fireCooldown, 0.14);
+    }
+
+    // Forced-choice weapon pickup via interact key (E)
+    if (input.interact && !wasInteract) {
+      this.tryInteractWeaponPickup(p);
+    }
+
+    // Reload
+    const slot = p.weapons[p.activeSlot];
+    const cfg = WEAPONS[slot.id];
+    if (input.reload && p.reloadTimer <= 0 && slot.mag < cfg.magSize && slot.reserve > 0) {
+      p.reloadTimer = cfg.reloadTime;
+    }
+
+    // Melee attack
+    if (input.melee && !wasMelee && p.meleeCooldown <= 0) {
+      this.performMelee(p);
+    }
+
+    // Grenade throw
+    if (input.grenade && !wasGrenade && p.grenadeCooldown <= 0 && p.grenades > 0) {
+      this.throwGrenade(p);
+    }
+
+    // Firing
+    const canTrigger = cfg.auto ? input.fire : input.fire && !wasFire;
+    if (canTrigger && p.fireCooldown <= 0 && p.reloadTimer <= 0) {
+      if (slot.mag > 0) {
+        this.fireWeapon(p);
+      } else if (slot.reserve > 0) {
+        p.reloadTimer = cfg.reloadTime;
+      }
+    }
+  }
+
+  private fireWeapon(p: PlayerState): void {
+    const slot = p.weapons[p.activeSlot];
+    const cfg = WEAPONS[slot.id];
+    slot.mag -= 1;
+    p.fireCooldown = cfg.fireInterval;
+
+    // Auto-reload when magazine hits zero
+    if (slot.mag === 0 && slot.reserve > 0) {
+      p.reloadTimer = cfg.reloadTime;
+    }
+
+    const isMoving = Math.hypot(p.vx, p.vy) > 25;
+    const totalSpread = cfg.spread + (isMoving ? cfg.moveSpread : 0);
+    const muzzleDist = PLAYER_RADIUS + 5;
+    const spawnX = p.x + Math.cos(p.aimAngle) * muzzleDist;
+    const spawnY = p.y + Math.sin(p.aimAngle) * muzzleDist;
+
+    // Ensure muzzle isn't poking through a wall
+    const wallCheck = this.grid.segmentHitsWall(p.x, p.y, spawnX, spawnY, 2);
+    const safeX = wallCheck.hit ? p.x + Math.cos(p.aimAngle) * 4 : spawnX;
+    const safeY = wallCheck.hit ? p.y + Math.sin(p.aimAngle) * 4 : spawnY;
+
+    for (let i = 0; i < cfg.pellets; i++) {
+      const offset = (Math.random() - 0.5) * 2 * totalSpread;
+      const angle = p.aimAngle + offset;
+      this.projectiles.push({
+        id: this.nextProjId++,
+        ownerId: p.id,
+        team: p.team,
+        weaponId: cfg.id,
+        x: safeX,
+        y: safeY,
+        prevX: p.x,
+        prevY: p.y,
+        vx: Math.cos(angle) * cfg.projectileSpeed,
+        vy: Math.sin(angle) * cfg.projectileSpeed,
+        damage: cfg.damage,
+        shieldMultiplier: cfg.shieldMultiplier,
+        splashRadius: cfg.splashRadius,
+        knockback: cfg.knockback,
+        distanceLeft: cfg.range,
+        radius: cfg.projectileRadius,
+        color: cfg.color,
+      });
+    }
+
+    this.pendingEvents.push({
+      type: 'shot',
+      x: safeX,
+      y: safeY,
+      angle: p.aimAngle,
+      weaponId: cfg.id,
+      ownerId: p.id,
+    });
+  }
+
+  private fireBossRadialBarrage(boss: PlayerState): void {
+    const orbs = 8;
+    const speed = 190;
+    for (let i = 0; i < orbs; i++) {
+      const angle = boss.aimAngle + (Math.PI * 2 * i) / orbs;
+      this.projectiles.push({
+        id: this.nextProjId++,
+        ownerId: boss.id,
+        team: boss.team,
+        weaponId: 'plasma_launcher',
+        x: boss.x + Math.cos(angle) * 14,
+        y: boss.y + Math.sin(angle) * 14,
+        prevX: boss.x,
+        prevY: boss.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        damage: 34,
+        shieldMultiplier: 1.3,
+        splashRadius: 38,
+        knockback: 140,
+        distanceLeft: 380,
+        radius: 5,
+        color: '#f43f5e',
+      });
+    }
+    this.pendingEvents.push({
+      type: 'shot',
+      x: boss.x,
+      y: boss.y,
+      angle: boss.aimAngle,
+      weaponId: 'plasma_launcher',
+      ownerId: boss.id,
+    });
+  }
+
+  private performMelee(p: PlayerState): void {
+    p.meleeCooldown = MELEE_CONFIG.cooldown;
+    p.vx += Math.cos(p.aimAngle) * MELEE_CONFIG.lungeSpeed;
+    p.vy += Math.sin(p.aimAngle) * MELEE_CONFIG.lungeSpeed;
+
+    const fx = Math.cos(p.aimAngle);
+    const fy = Math.sin(p.aimAngle);
+    let landed = false;
+
+    for (const target of this.players.values()) {
+      if (target.id === p.id || !target.alive) continue;
+      if (this.config.mode !== 'ffa' && target.team === p.team) continue;
+
+      const dx = target.x - p.x;
+      const dy = target.y - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > MELEE_CONFIG.range + PLAYER_RADIUS) continue;
+
+      const dot = dist > 0.01 ? (dx / dist) * fx + (dy / dist) * fy : 1;
+      if (dot < MELEE_CONFIG.arcCos) continue;
+      if (!this.grid.hasLineOfSight(p.x, p.y, target.x, target.y)) continue;
+
+      landed = true;
+      const dmg = p.botRole === 'chaser' ? 32 : p.botRole === 'boss' ? 58 : MELEE_CONFIG.damage;
+      const res = applyDamageToPlayer(target, dmg, MELEE_CONFIG.shieldMultiplier);
+      if (dist > 0.01) {
+        target.vx += (dx / dist) * MELEE_CONFIG.knockback;
+        target.vy += (dy / dist) * MELEE_CONFIG.knockback;
+      }
+      if (res.totalApplied > 0) {
+        this.pendingEvents.push({
+          type: 'hit',
+          x: target.x,
+          y: target.y,
+          damage: res.totalApplied,
+          shieldHit: res.shieldHit,
+          shieldBreak: res.shieldBreak,
+          killed: res.killed,
+          targetId: target.id,
+          attackerId: p.id,
+        });
+      }
+      if (res.killed) {
+        this.handleKill(p, target, 'MELEE');
+      }
+    }
+
+    for (const barrel of this.barrels) {
+      if (!barrel.active) continue;
+      const dx = barrel.x - p.x;
+      const dy = barrel.y - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > MELEE_CONFIG.range + barrel.radius) continue;
+      const dot = dist > 0.01 ? (dx / dist) * fx + (dy / dist) * fy : 1;
+      if (dot < MELEE_CONFIG.arcCos) continue;
+      if (!this.grid.hasLineOfSight(p.x, p.y, barrel.x, barrel.y)) continue;
+
+      landed = true;
+      this.damageBarrel(barrel, MELEE_CONFIG.damage, p.id, p.team);
+    }
+
+    this.pendingEvents.push({
+      type: 'melee',
+      x: p.x + fx * 14,
+      y: p.y + fy * 14,
+      angle: p.aimAngle,
+      ownerId: p.id,
+      hit: landed,
+    });
+  }
+
+  private throwGrenade(p: PlayerState): void {
+    p.grenades -= 1;
+    p.grenadeCooldown = GRENADE_CONFIG.cooldown;
+
+    const spawnX = p.x + Math.cos(p.aimAngle) * (PLAYER_RADIUS + 4);
+    const spawnY = p.y + Math.sin(p.aimAngle) * (PLAYER_RADIUS + 4);
+    const wallHit = this.grid.segmentHitsWall(p.x, p.y, spawnX, spawnY, GRENADE_CONFIG.radius);
+
+    this.grenades.push({
+      id: this.nextGrenadeId++,
+      ownerId: p.id,
+      team: p.team,
+      x: wallHit.hit ? p.x : spawnX,
+      y: wallHit.hit ? p.y : spawnY,
+      vx: Math.cos(p.aimAngle) * GRENADE_CONFIG.throwSpeed + p.vx * 0.25,
+      vy: Math.sin(p.aimAngle) * GRENADE_CONFIG.throwSpeed + p.vy * 0.25,
+      fuse: GRENADE_CONFIG.fuseTime,
+    });
+  }
+
+  private stepProjectiles(dt: number): void {
+    const surviving: ProjectileState[] = [];
+    const playersArr = Array.from(this.players.values());
+
+    for (const proj of this.projectiles) {
+      proj.prevX = proj.x;
+      proj.prevY = proj.y;
+      const stepX = proj.vx * dt;
+      const stepY = proj.vy * dt;
+      const stepDist = Math.hypot(stepX, stepY);
+      const nextX = proj.x + stepX;
+      const nextY = proj.y + stepY;
+
+      // Check wall hit first
+      const wallHit = this.grid.segmentHitsWall(proj.x, proj.y, nextX, nextY, 0);
+      let hitT = wallHit.hit ? wallHit.t : 1.001;
+      let hitKind: 'none' | 'wall' | 'player' | 'barrel' | 'hazard' = wallHit.hit ? 'wall' : 'none';
+      let hitPlayer: PlayerState | null = null;
+      let hitBarrel: BarrelState | null = null;
+      let hitNormal = { nx: wallHit.nx, ny: wallHit.ny };
+
+      for (const h of this.hazards) {
+        const res = segmentIntersectsAABB(proj.x, proj.y, nextX, nextY, h.x, h.y, h.w, h.h);
+        if (res && res.t < hitT) {
+          hitT = res.t;
+          hitKind = 'hazard';
+          hitNormal = { nx: res.nx, ny: res.ny };
+        }
+      }
+
+      for (const b of this.barrels) {
+        if (!b.active) continue;
+        const res = segmentHitsCircle(
+          proj.x,
+          proj.y,
+          nextX,
+          nextY,
+          b.x,
+          b.y,
+          b.radius + proj.radius
+        );
+        if (res.hit && res.t < hitT) {
+          hitT = res.t;
+          hitKind = 'barrel';
+          hitBarrel = b;
+        }
+      }
+
+      for (const target of playersArr) {
+        if (!target.alive || target.id === proj.ownerId) continue;
+        if (this.config.mode !== 'ffa' && target.team === proj.team) continue;
+
+        const res = segmentHitsCircle(
+          proj.x,
+          proj.y,
+          nextX,
+          nextY,
+          target.x,
+          target.y,
+          PLAYER_RADIUS + proj.radius
+        );
+        if (res.hit && res.t < hitT) {
+          hitT = res.t;
+          hitKind = 'player';
+          hitPlayer = target;
+          hitBarrel = null;
+        }
+      }
+
+      if (hitKind === 'player' && hitPlayer) {
+        const ix = proj.x + stepX * hitT;
+        const iy = proj.y + stepY * hitT;
+        if (proj.splashRadius > 0) {
+          this.detonateSplash(
+            ix,
+            iy,
+            proj.splashRadius,
+            proj.damage,
+            proj.shieldMultiplier,
+            proj.knockback,
+            proj.ownerId,
+            proj.team,
+            WEAPONS[proj.weaponId].shortName,
+            proj.color
+          );
+        } else {
+          const attacker = this.players.get(proj.ownerId);
+          const dmgRes = applyDamageToPlayer(hitPlayer, proj.damage, proj.shieldMultiplier);
+          const vLen = Math.max(1, Math.hypot(proj.vx, proj.vy));
+          hitPlayer.vx += (proj.vx / vLen) * proj.knockback;
+          hitPlayer.vy += (proj.vy / vLen) * proj.knockback;
+          if (dmgRes.totalApplied > 0) {
+            this.pendingEvents.push({
+              type: 'hit',
+              x: ix,
+              y: iy,
+              damage: dmgRes.totalApplied,
+              shieldHit: dmgRes.shieldHit,
+              shieldBreak: dmgRes.shieldBreak,
+              killed: dmgRes.killed,
+              targetId: hitPlayer.id,
+              attackerId: proj.ownerId,
+            });
+          }
+          if (dmgRes.killed) {
+            this.handleKill(attacker ?? null, hitPlayer, WEAPONS[proj.weaponId].shortName);
+          }
+        }
+        continue;
+      }
+
+      if (hitKind === 'barrel' && hitBarrel) {
+        const ix = proj.x + stepX * hitT;
+        const iy = proj.y + stepY * hitT;
+        if (proj.splashRadius > 0) {
+          this.detonateSplash(
+            ix,
+            iy,
+            proj.splashRadius,
+            proj.damage,
+            proj.shieldMultiplier,
+            proj.knockback,
+            proj.ownerId,
+            proj.team,
+            WEAPONS[proj.weaponId].shortName,
+            proj.color
+          );
+        } else {
+          this.damageBarrel(hitBarrel, proj.damage, proj.ownerId, proj.team);
+        }
+        continue;
+      }
+
+      if (hitKind === 'wall' || hitKind === 'hazard') {
+        if (proj.splashRadius > 0) {
+          const ix = proj.x + stepX * hitT + hitNormal.nx * 2;
+          const iy = proj.y + stepY * hitT + hitNormal.ny * 2;
+          this.detonateSplash(
+            ix,
+            iy,
+            proj.splashRadius,
+            proj.damage,
+            proj.shieldMultiplier,
+            proj.knockback,
+            proj.ownerId,
+            proj.team,
+            WEAPONS[proj.weaponId].shortName,
+            proj.color
+          );
+        }
+        continue;
+      }
+
+      proj.x = nextX;
+      proj.y = nextY;
+      proj.distanceLeft -= stepDist;
+      if (proj.distanceLeft > 0) {
+        surviving.push(proj);
+      }
+    }
+
+    this.projectiles = surviving;
+  }
+
+  private stepGrenades(dt: number): void {
+    const remaining: GrenadeState[] = [];
+    for (const g of this.grenades) {
+      const exploded = stepGrenade(
+        g,
+        dt,
+        this.grid,
+        this.map.width,
+        this.map.height,
+        this.hazards
+      );
+      if (exploded) {
+        this.detonateSplash(
+          g.x,
+          g.y,
+          GRENADE_CONFIG.splashRadius,
+          GRENADE_CONFIG.maxDamage,
+          GRENADE_CONFIG.shieldMultiplier,
+          GRENADE_CONFIG.knockback,
+          g.ownerId,
+          g.team,
+          'FRAG',
+          '#fbbf24'
+        );
+      } else {
+        remaining.push(g);
+      }
+    }
+    this.grenades = remaining;
+  }
+
+  private detonateSplash(
+    x: number,
+    y: number,
+    radius: number,
+    maxDamage: number,
+    shieldMult: number,
+    knockback: number,
+    ownerId: string,
+    ownerTeam: TeamId,
+    weaponLabel: string,
+    color: string
+  ): void {
+    this.pendingEvents.push({ type: 'explosion', x, y, radius, color });
+    const attacker = this.players.get(ownerId);
+
+    for (const target of this.players.values()) {
+      if (!target.alive) continue;
+      // Allow self-damage, block friendly fire in team modes
+      if (
+        target.id !== ownerId &&
+        this.config.mode !== 'ffa' &&
+        target.team === ownerTeam
+      ) {
+        continue;
+      }
+      const dx = target.x - x;
+      const dy = target.y - y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius + PLAYER_RADIUS) continue;
+      if (!this.grid.hasLineOfSight(x, y, target.x, target.y)) continue;
+
+      const falloff = Math.max(0.25, 1 - dist / (radius + PLAYER_RADIUS));
+      const selfMult = target.id === ownerId ? 0.55 : 1.0;
+      const raw = maxDamage * falloff * selfMult;
+      const res = applyDamageToPlayer(target, raw, shieldMult);
+
+      if (dist > 0.1) {
+        target.vx += (dx / dist) * knockback * falloff;
+        target.vy += (dy / dist) * knockback * falloff;
+      }
+
+      if (res.totalApplied > 0) {
+        this.pendingEvents.push({
+          type: 'hit',
+          x: target.x,
+          y: target.y,
+          damage: res.totalApplied,
+          shieldHit: res.shieldHit,
+          shieldBreak: res.shieldBreak,
+          killed: res.killed,
+          targetId: target.id,
+          attackerId: ownerId,
+        });
+      }
+      if (res.killed) {
+        this.handleKill(attacker ?? null, target, weaponLabel);
+      }
+    }
+
+    // Trigger damage & chain reactions on nearby explosive barrels
+    for (const barrel of this.barrels) {
+      if (!barrel.active) continue;
+      const dx = barrel.x - x;
+      const dy = barrel.y - y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius + barrel.radius) continue;
+      if (!this.grid.hasLineOfSight(x, y, barrel.x, barrel.y)) continue;
+
+      const falloff = Math.max(0.25, 1 - dist / (radius + barrel.radius));
+      this.damageBarrel(barrel, maxDamage * falloff, ownerId, ownerTeam);
+    }
+  }
+
+  private damageBarrel(
+    barrel: BarrelState,
+    rawDamage: number,
+    attackerId: string,
+    attackerTeam: TeamId
+  ): void {
+    if (!barrel.active || rawDamage <= 0) return;
+
+    const applied = Math.max(1, Math.round(rawDamage));
+    barrel.hp = Math.max(0, barrel.hp - applied);
+    barrel.hitFlashTimer = 0.1;
+
+    this.pendingEvents.push({
+      type: 'hit',
+      x: barrel.x,
+      y: barrel.y,
+      damage: applied,
+      shieldHit: false,
+      killed: false,
+      targetId: barrel.id,
+      attackerId,
+    });
+
+    if (barrel.hp <= 0) {
+      // Deactivate BEFORE splash so chain reactions cannot recurse infinitely
+      barrel.active = false;
+      barrel.respawnTimer = BARREL_RESPAWN_TIME;
+      this.detonateSplash(
+        barrel.x,
+        barrel.y,
+        82,
+        105,
+        1.25,
+        260,
+        attackerId,
+        attackerTeam,
+        'BARREL',
+        '#fb923c'
+      );
+    }
+  }
+
+  private stepBarrels(dt: number): void {
+    for (const b of this.barrels) {
+      if (b.hitFlashTimer > 0) {
+        b.hitFlashTimer = Math.max(0, b.hitFlashTimer - dt);
+      }
+      if (!b.active) {
+        b.respawnTimer -= dt;
+        if (b.respawnTimer <= 0) {
+          // Wait briefly if a player is standing right on the barrel pad
+          let blocked = false;
+          for (const p of this.players.values()) {
+            if (!p.alive) continue;
+            if (Math.hypot(p.x - b.x, p.y - b.y) < b.radius + PLAYER_RADIUS + 4) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) {
+            b.respawnTimer = 0.5;
+          } else {
+            b.active = true;
+            b.hp = b.maxHp;
+            b.respawnTimer = 0;
+            b.hitFlashTimer = 0;
+          }
+        }
+      }
+    }
+  }
+
+  private stepHazards(dt: number): void {
+    for (const [key, cd] of this.hazardHitCooldowns.entries()) {
+      if (cd - dt <= 0) this.hazardHitCooldowns.delete(key);
+      else this.hazardHitCooldowns.set(key, cd - dt);
+    }
+
+    const nearbyWalls: Rect[] = [];
+
+    for (let i = 0; i < this.hazards.length; i++) {
+      const h = this.hazards[i];
+      const cfg = this.map.hazards[i];
+      if (!cfg) continue;
+
+      const dir = this.hazardDir.get(h.id) ?? 1;
+      const targetX = dir === 1 ? h.x2 : h.x1;
+      const targetY = dir === 1 ? h.y2 : h.y1;
+      const dx = targetX - h.x;
+      const dy = targetY - h.y;
+      const dist = Math.hypot(dx, dy);
+      const step = cfg.speed * dt;
+
+      if (dist <= step || dist < 0.5) {
+        h.x = targetX;
+        h.y = targetY;
+        const nextDir: 1 | -1 = dir === 1 ? -1 : 1;
+        this.hazardDir.set(h.id, nextDir);
+        const revX = nextDir === 1 ? h.x2 : h.x1;
+        const revY = nextDir === 1 ? h.y2 : h.y1;
+        const rdx = revX - h.x;
+        const rdy = revY - h.y;
+        const rlen = Math.max(1, Math.hypot(rdx, rdy));
+        h.vx = (rdx / rlen) * cfg.speed;
+        h.vy = (rdy / rlen) * cfg.speed;
+      } else {
+        h.vx = (dx / dist) * cfg.speed;
+        h.vy = (dy / dist) * cfg.speed;
+        h.x += h.vx * dt;
+        h.y += h.vy * dt;
+      }
+
+      for (const p of this.players.values()) {
+        if (!p.alive) continue;
+        const preX = p.x;
+        const preY = p.y;
+        const collided = resolveCircleAABB(p, PLAYER_RADIUS, h);
+        if (!collided) continue;
+
+        // Check if hazard squeezed the player against a static wall or boundary
+        let pinned = false;
+        this.grid.queryCircleWalls(p.x, p.y, PLAYER_RADIUS + 2, nearbyWalls);
+        for (let w = 0; w < nearbyWalls.length; w++) {
+          if (resolveCircleAABB(p, PLAYER_RADIUS, nearbyWalls[w])) {
+            pinned = true;
+          }
+        }
+        if (
+          p.x < PLAYER_RADIUS ||
+          p.x > this.map.width - PLAYER_RADIUS ||
+          p.y < PLAYER_RADIUS ||
+          p.y > this.map.height - PLAYER_RADIUS
+        ) {
+          pinned = true;
+          p.x = Math.max(PLAYER_RADIUS, Math.min(this.map.width - PLAYER_RADIUS, p.x));
+          p.y = Math.max(PLAYER_RADIUS, Math.min(this.map.height - PLAYER_RADIUS, p.y));
+        }
+
+        const pushX = p.x - preX;
+        const pushY = p.y - preY;
+        const pushLen = Math.hypot(pushX, pushY);
+        if (pushLen > 0.01) {
+          p.vx += (pushX / pushLen) * 180 + h.vx * 0.6;
+          p.vy += (pushY / pushLen) * 180 + h.vy * 0.6;
+        }
+
+        const cdKey = `${h.id}:${p.id}`;
+        if ((this.hazardHitCooldowns.get(cdKey) ?? 0) <= 0) {
+          this.hazardHitCooldowns.set(cdKey, HAZARD_HIT_COOLDOWN);
+          const dmg = pinned ? Math.max(cfg.damage, 75) : cfg.damage;
+          const res = applyDamageToPlayer(p, dmg, 1.0);
+          if (res.totalApplied > 0) {
+            this.pendingEvents.push({
+              type: 'hit',
+              x: p.x,
+              y: p.y,
+              damage: res.totalApplied,
+              shieldHit: res.shieldHit,
+              shieldBreak: res.shieldBreak,
+              killed: res.killed,
+              targetId: p.id,
+              attackerId: 'ENV_HAZARD',
+            });
+          }
+          if (res.killed) {
+            this.handleKill(null, p, cfg.kind === 'piston' ? 'PISTON' : 'CRUSHER');
+          }
+        }
+      }
+    }
+  }
+
+  private handleKill(killer: PlayerState | null, victim: PlayerState, weapon: string): void {
+    victim.deaths += 1;
+    const isSelfKill = killer !== null && killer.id === victim.id;
+    const hasEnemyKiller = killer !== null && !isSelfKill;
+    victim.deathCamTimer = !victim.isBot && hasEnemyKiller ? DEATH_CAM_TIME : 0;
+    victim.lastKillerId = hasEnemyKiller ? killer.id : null;
+    victim.respawnTimer = RESPAWN_TIME;
+    this.dropCarriedFlag(victim.id);
+
+    if (killer && !isSelfKill) {
+      killer.kills += 1;
+      killer.score += victim.botRole === 'boss' ? 500 : 100;
+      if (this.config.mode === 'tdm') {
+        if (killer.team === 1) this.teamScores.alpha += 1;
+        else if (killer.team === 2) this.teamScores.bravo += 1;
+      }
+    } else if (isSelfKill) {
+      victim.score = Math.max(0, victim.score - 50);
+    }
+
+    const killerName = !killer ? 'ENVIRONMENT' : isSelfKill ? `${victim.name} (SELF)` : killer.name;
+    this.killFeed.unshift({
+      id: this.nextKillId++,
+      killerName,
+      killerTeam: killer ? killer.team : 0,
+      victimName: victim.name,
+      victimTeam: victim.team,
+      weapon,
+      time: Date.now(),
+    });
+    if (this.killFeed.length > 5) this.killFeed.pop();
+
+    this.pendingEvents.push({
+      type: 'death',
+      x: victim.x,
+      y: victim.y,
+      victimId: victim.id,
+      killerId: killer?.id ?? '',
+      killerName: killer?.name,
+      weapon,
+    });
+  }
+
+  private tryInteractWeaponPickup(p: PlayerState): void {
+    for (const pickup of this.pickups) {
+      if (!pickup.active || pickup.type !== 'weapon' || !pickup.weaponId) continue;
+      if (Math.hypot(p.x - pickup.x, p.y - pickup.y) > 26) continue;
+
+      // If already carrying this weapon in either slot, refill ammo instead of swapping
+      const existingIdx = p.weapons.findIndex((w) => w.id === pickup.weaponId);
+      if (existingIdx !== -1) {
+        const slot = p.weapons[existingIdx];
+        slot.reserve = WEAPONS[slot.id].reserveMax;
+        pickup.active = false;
+        pickup.respawnTimer = PICKUP_RESPAWN.weapon;
+        this.pendingEvents.push({
+          type: 'pickup',
+          x: pickup.x,
+          y: pickup.y,
+          playerId: p.id,
+          label: `+${WEAPONS[slot.id].shortName} AMMO`,
+        });
+        return;
+      }
+
+      // Forced choice: replace currently equipped weapon
+      p.weapons[p.activeSlot] = createWeaponSlot(pickup.weaponId);
+      p.reloadTimer = 0;
+      pickup.active = false;
+      pickup.respawnTimer = PICKUP_RESPAWN.weapon;
+      this.pendingEvents.push({
+        type: 'pickup',
+        x: pickup.x,
+        y: pickup.y,
+        playerId: p.id,
+        label: `EQUIPPED ${WEAPONS[pickup.weaponId].shortName}`,
+      });
+      return;
+    }
+  }
+
+  private stepPickups(dt: number): void {
+    for (const pickup of this.pickups) {
+      if (!pickup.active) {
+        pickup.respawnTimer -= dt;
+        if (pickup.respawnTimer <= 0) {
+          pickup.active = true;
+          pickup.respawnTimer = 0;
+        }
+        continue;
+      }
+
+      for (const p of this.players.values()) {
+        if (!p.alive || p.botRole) continue; // Wave enemies ignore pickups
+        if (Math.hypot(p.x - pickup.x, p.y - pickup.y) > 22) continue;
+
+        if (pickup.type === 'health' && p.hp < p.maxHp) {
+          p.hp = Math.min(p.maxHp, p.hp + 55);
+          pickup.active = false;
+          pickup.respawnTimer = PICKUP_RESPAWN.health;
+          this.pendingEvents.push({
+            type: 'pickup',
+            x: pickup.x,
+            y: pickup.y,
+            playerId: p.id,
+            label: '+55 HEALTH',
+          });
+          break;
+        } else if (pickup.type === 'overshield' && p.shield < MAX_OVERSHIELD) {
+          p.shield = Math.min(MAX_OVERSHIELD, Math.max(p.shield, p.maxShield) + 75);
+          pickup.active = false;
+          pickup.respawnTimer = PICKUP_RESPAWN.overshield;
+          this.pendingEvents.push({
+            type: 'pickup',
+            x: pickup.x,
+            y: pickup.y,
+            playerId: p.id,
+            label: 'OVERSHIELD',
+          });
+          break;
+        } else if (pickup.type === 'speed') {
+          p.speedBoostTimer = 8.0;
+          pickup.active = false;
+          pickup.respawnTimer = PICKUP_RESPAWN.speed;
+          this.pendingEvents.push({
+            type: 'pickup',
+            x: pickup.x,
+            y: pickup.y,
+            playerId: p.id,
+            label: 'SPEED BOOST',
+          });
+          break;
+        } else if (pickup.type === 'ammo') {
+          const s0 = p.weapons[0];
+          const s1 = p.weapons[1];
+          const needsAmmo =
+            s0.reserve < WEAPONS[s0.id].reserveMax ||
+            s1.reserve < WEAPONS[s1.id].reserveMax ||
+            p.grenades < MAX_GRENADES;
+          if (needsAmmo) {
+            s0.reserve = WEAPONS[s0.id].reserveMax;
+            s1.reserve = WEAPONS[s1.id].reserveMax;
+            p.grenades = MAX_GRENADES;
+            pickup.active = false;
+            pickup.respawnTimer = PICKUP_RESPAWN.ammo;
+            this.pendingEvents.push({
+              type: 'pickup',
+              x: pickup.x,
+              y: pickup.y,
+              playerId: p.id,
+              label: '+AMMO & FRAG',
+            });
+            break;
+          }
+        } else if (pickup.type === 'weapon' && pickup.weaponId) {
+          // Auto-top-up ammo if already holding that weapon
+          const same = p.weapons.find((w) => w.id === pickup.weaponId);
+          if (same && same.reserve < WEAPONS[same.id].reserveMax) {
+            same.reserve = WEAPONS[same.id].reserveMax;
+            pickup.active = false;
+            pickup.respawnTimer = PICKUP_RESPAWN.weapon;
+            this.pendingEvents.push({
+              type: 'pickup',
+              x: pickup.x,
+              y: pickup.y,
+              playerId: p.id,
+              label: `+${WEAPONS[same.id].shortName} AMMO`,
+            });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  private stepFlags(dt: number): void {
+    if (this.config.mode !== 'ctf') return;
+
+    for (const flag of this.flags) {
+      if (flag.carrierId) {
+        const carrier = this.players.get(flag.carrierId);
+        if (!carrier || !carrier.alive) {
+          this.dropCarriedFlag(flag.carrierId);
+        } else {
+          flag.x = carrier.x;
+          flag.y = carrier.y;
+          flag.isHome = false;
+
+          // Check capture on carrier's home flag stand
+          const homeFlag = this.flags.find((f) => f.team === carrier.team);
+          if (
+            homeFlag &&
+            homeFlag.isHome &&
+            Math.hypot(carrier.x - homeFlag.homeX, carrier.y - homeFlag.homeY) < 26
+          ) {
+            carrier.captures += 1;
+            carrier.score += 300;
+            if (carrier.team === 1) this.teamScores.alpha += 1;
+            else this.teamScores.bravo += 1;
+
+            flag.carrierId = null;
+            flag.x = flag.homeX;
+            flag.y = flag.homeY;
+            flag.isHome = true;
+            flag.droppedTimer = 0;
+
+            this.pendingEvents.push({
+              type: 'flag',
+              team: flag.team,
+              action: 'captured',
+              actorName: carrier.name,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (!flag.isHome) {
+        flag.droppedTimer -= dt;
+        if (flag.droppedTimer <= 0) {
+          flag.x = flag.homeX;
+          flag.y = flag.homeY;
+          flag.isHome = true;
+          this.pendingEvents.push({
+            type: 'flag',
+            team: flag.team,
+            action: 'returned',
+            actorName: 'AUTO',
+          });
+          continue;
+        }
+      }
+
+      for (const p of this.players.values()) {
+        if (!p.alive || (p.team !== 1 && p.team !== 2)) continue;
+        if (Math.hypot(p.x - flag.x, p.y - flag.y) > 22) continue;
+
+        if (p.team === flag.team && !flag.isHome) {
+          flag.x = flag.homeX;
+          flag.y = flag.homeY;
+          flag.isHome = true;
+          flag.droppedTimer = 0;
+          this.pendingEvents.push({
+            type: 'flag',
+            team: flag.team,
+            action: 'returned',
+            actorName: p.name,
+          });
+          break;
+        } else if (p.team !== flag.team) {
+          flag.carrierId = p.id;
+          flag.isHome = false;
+          this.pendingEvents.push({
+            type: 'flag',
+            team: flag.team,
+            action: 'taken',
+            actorName: p.name,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private dropCarriedFlag(playerId: string): void {
+    for (const flag of this.flags) {
+      if (flag.carrierId === playerId) {
+        const carrier = this.players.get(playerId);
+        flag.carrierId = null;
+        flag.droppedTimer = 12.0;
+        flag.isHome = false;
+        this.pendingEvents.push({
+          type: 'flag',
+          team: flag.team,
+          action: 'dropped',
+          actorName: carrier?.name ?? 'CARRIER',
+        });
+      }
+    }
+  }
+
+  private checkWinConditions(): void {
+    if (this.phase !== 'playing') return;
+
+    if (this.config.mode === 'ffa') {
+      for (const p of this.players.values()) {
+        if (p.kills >= this.scoreLimit) {
+          this.phase = 'ended';
+          this.winnerText = `${p.name} WINS (${p.kills} KILLS)`;
+          return;
+        }
+      }
+    } else if (this.config.mode === 'tdm' || this.config.mode === 'ctf') {
+      if (this.teamScores.alpha >= this.scoreLimit) {
+        this.phase = 'ended';
+        this.winnerText = 'ALPHA SQUAD VICTORY';
+      } else if (this.teamScores.bravo >= this.scoreLimit) {
+        this.phase = 'ended';
+        this.winnerText = 'BRAVO SQUAD VICTORY';
+      }
+    }
+  }
+
+  private endMatchByTimer(): void {
+    this.phase = 'ended';
+    if (this.config.mode === 'ffa') {
+      const sorted = Array.from(this.players.values()).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      const top = sorted[0];
+      this.winnerText = top ? `${top.name} WINS (${top.kills} KILLS)` : 'MATCH COMPLETE';
+    } else {
+      if (this.teamScores.alpha > this.teamScores.bravo) this.winnerText = 'ALPHA SQUAD VICTORY';
+      else if (this.teamScores.bravo > this.teamScores.alpha) this.winnerText = 'BRAVO SQUAD VICTORY';
+      else this.winnerText = 'DRAW MATCH';
+    }
+  }
+
+  private respawnPlayer(p: PlayerState, resetLoadout: boolean): void {
+    const sp = this.pickSpawn(p.team);
+    p.x = sp.x;
+    p.y = sp.y;
+    p.vx = 0;
+    p.vy = 0;
+    p.alive = true;
+    p.hp = p.maxHp;
+    p.shield = p.maxShield;
+    p.deathCamTimer = 0;
+    p.lastKillerId = null;
+    p.respawnTimer = 0;
+    p.spawnShieldTimer = 1.25;
+    p.lastDamagedTimer = 10;
+    p.reloadTimer = 0;
+    p.speedBoostTimer = 0;
+    p.hitFlashTimer = 0;
+    this.clearHazardCooldownsForPlayer(p.id);
+    if (resetLoadout || !p.isBot) {
+      p.weapons = [createWeaponSlot('assault_rifle'), createWeaponSlot('pistol')];
+      p.activeSlot = 0;
+      p.grenades = MAX_GRENADES;
+    }
+  }
+
+  private pickSpawn(team: TeamId): { x: number; y: number } {
+    const candidates = this.map.spawns.filter((s) =>
+      this.config.mode === 'ffa' ? true : s.team === team || s.team === 0
+    );
+    const pool = candidates.length > 0 ? candidates : this.map.spawns;
+
+    // Pick spawn farthest from living enemies to prevent spawn trapping
+    let best = pool[Math.floor(Math.random() * pool.length)];
+    let bestMinDist = -1;
+
+    for (const sp of pool) {
+      let minEnemyDist = 9999;
+      for (const other of this.players.values()) {
+        if (!other.alive) continue;
+        if (this.config.mode !== 'ffa' && other.team === team) continue;
+        const d = Math.hypot(other.x - sp.x, other.y - sp.y);
+        if (d < minEnemyDist) minEnemyDist = d;
+      }
+      if (minEnemyDist > bestMinDist) {
+        bestMinDist = minEnemyDist;
+        best = sp;
+      }
+    }
+    return { x: best.x, y: best.y };
+  }
+
+  buildSnapshot(): WorldSnapshot {
+    const waveEnemiesRemaining =
+      this.waveSpawnQueue.length +
+      Array.from(this.players.values()).filter((p) => p.isBot && p.botRole && p.alive).length;
+
+    return {
+      tick: this.tick,
+      serverTime: Date.now(),
+      phase: this.phase,
+      mode: this.config.mode,
+      mapId: this.config.mapId,
+      roomCode: this.code,
+      timeLeft: Math.ceil(this.timeLeft),
+      teamScores: { ...this.teamScores },
+      scoreLimit: this.scoreLimit,
+      wave: this.wave,
+      waveEnemiesRemaining,
+      winnerText: this.winnerText,
+      players: Array.from(this.players.values()).map((p) => ({
+        ...p,
+        weapons: [
+          { ...p.weapons[0] },
+          { ...p.weapons[1] },
+        ],
+      })),
+      projectiles: this.projectiles.map((pr) => ({ ...pr })),
+      grenades: this.grenades.map((g) => ({ ...g })),
+      pickups: this.pickups.map((pk) => ({ ...pk })),
+      barrels: this.barrels.map((b) => ({ ...b })),
+      hazards: this.hazards.map((h) => ({ ...h })),
+      flags: this.flags.map((fl) => ({ ...fl })),
+      events: this.pendingEvents,
+      killFeed: [...this.killFeed],
+    };
+  }
+}

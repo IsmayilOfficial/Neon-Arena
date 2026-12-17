@@ -1,0 +1,8 @@
+{
+  "name": "NEON ARENA",
+  "description": "Retro 2D pixel-art online arena shooter with Halo-inspired shield combat, 5 distinct weapons, 4 game modes, and authoritative 30 TPS multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
