@@ -8,11 +8,14 @@ import {
 import type {
   GameEvent,
   MapDefinition,
+  MapId,
   PlayerState,
   WeaponId,
   WorldSnapshot,
 } from '../shared/types.ts';
 import { WEAPONS } from '../shared/weapons.ts';
+
+const RENDER_SCALE = 2; // 960x600 HiDPI internal buffer mapped to 480x300 world viewport
 
 interface Particle {
   x: number;
@@ -23,6 +26,44 @@ interface Particle {
   maxLife: number;
   size: number;
   color: string;
+  streak: boolean;
+}
+
+interface ShellCasing {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  z: number;
+  vz: number;
+  angle: number;
+  spin: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  length: number;
+}
+
+interface SmokePuff {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  growRate: number;
+  life: number;
+  maxLife: number;
+  maxAlpha: number;
+  color: string;
+}
+
+interface ScorchMark {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  seed: number;
 }
 
 interface Shockwave {
@@ -53,6 +94,34 @@ interface MuzzleFlash {
   angle: number;
   life: number;
   maxLife: number;
+  weaponId: WeaponId;
+  color: string;
+}
+
+interface BeamTracer {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  width: number;
+  life: number;
+  maxLife: number;
+}
+
+interface ImpactChip {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+}
+
+interface PrevProjectileEntry {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
   weaponId: WeaponId;
   color: string;
 }
@@ -105,10 +174,20 @@ interface CharacterPalette {
   roleKind: 'self' | 'ally' | 'enemy' | 'chaser' | 'tank' | 'boss';
 }
 
+interface BakedMapEnvironment {
+  floorCanvas: HTMLCanvasElement;
+  wallCanvas: HTMLCanvasElement;
+}
+
+function hash2d(x: number, y: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
 /**
- * Low-resolution 480x300 pixel-art HTML5 Canvas renderer.
- * Renders arena tiles, 2.5D cover walls, entities, particles, hitmarkers,
- * dynamic crosshair, boss telegraphs, death cam pan, and corner minimap.
+ * High-definition 2D tactical canvas renderer (960x600 internal buffer over 480x300 world viewport).
+ * Uses pre-baked metallic map surfaces, ambient occlusion, additive dynamic light pools,
+ * bouncing brass shell casings, billowing gunsmoke, scorch craters, and articulated characters at 60 FPS.
  */
 export class ArenaRenderer {
   private ctx: CanvasRenderingContext2D;
@@ -127,20 +206,33 @@ export class ArenaRenderer {
   private deathCam: DeathCamState | null = null;
 
   private particles: Particle[] = [];
+  private casings: ShellCasing[] = [];
+  private smokePuffs: SmokePuff[] = [];
+  private scorchMarks: ScorchMark[] = [];
   private shockwaves: Shockwave[] = [];
   private floatingTexts: FloatingText[] = [];
   private muzzleFlashes: MuzzleFlash[] = [];
+  private beamTracers: BeamTracer[] = [];
+  private impactChips: ImpactChip[] = [];
   private deathBursts: DeathBurst[] = [];
   private meleeArcs: Array<{ x: number; y: number; angle: number; life: number; hit: boolean }> = [];
   private playerVisuals = new Map<string, PlayerVisualState>();
+  private prevProjectiles = new Map<number, PrevProjectileEntry>();
+  private recentHitPoints: Array<{ x: number; y: number; age: number }> = [];
+  private currentMapId: MapId = 'gridline_relay';
+
+  private mapCache = new Map<MapId, BakedMapEnvironment>();
+  private glowSprites = new Map<string, HTMLCanvasElement>();
+  private vignetteCanvas: HTMLCanvasElement | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
-    canvas.width = CANVAS_WIDTH;
-    canvas.height = CANVAS_HEIGHT;
+    canvas.width = CANVAS_WIDTH * RENDER_SCALE;
+    canvas.height = CANVAS_HEIGHT * RENDER_SCALE;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('2D canvas unavailable');
     this.ctx = ctx;
-    this.ctx.imageSmoothingEnabled = false;
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
   }
 
   addShake(amount: number): void {
@@ -151,6 +243,13 @@ export class ArenaRenderer {
     this.deathCam = null;
     this.playerVisuals.clear();
     this.deathBursts = [];
+    this.casings = [];
+    this.smokePuffs = [];
+    this.scorchMarks = [];
+    this.beamTracers = [];
+    this.impactChips = [];
+    this.prevProjectiles.clear();
+    this.recentHitPoints = [];
     this.kickX = 0;
     this.kickY = 0;
     this.crosshairRecoil = 0;
@@ -161,8 +260,199 @@ export class ArenaRenderer {
     this.bannerTimer = duration;
   }
 
+  private getFirePoint(
+    ownerId: string,
+    fallbackX: number,
+    fallbackY: number,
+    angle: number,
+    weaponId: WeaponId,
+    players?: PlayerState[]
+  ): { x: number; y: number } {
+    const shooter = players?.find((pl) => pl.id === ownerId && pl.alive);
+    if (!shooter) return { x: fallbackX, y: fallbackY };
+    const reach =
+      weaponId === 'sniper'
+        ? 18
+        : weaponId === 'assault_rifle'
+        ? 14.5
+        : weaponId === 'shotgun'
+        ? 14
+        : weaponId === 'plasma_launcher'
+        ? 13.5
+        : 12.8;
+    const scale = shooter.botRole === 'boss' ? 1.42 : shooter.botRole === 'tank' ? 1.22 : 1.0;
+    return {
+      x: shooter.x + Math.cos(angle) * reach * scale,
+      y: shooter.y + Math.sin(angle) * reach * scale,
+    };
+  }
+
+  private raycastWalls(
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    maxDist: number,
+    map: MapDefinition
+  ): { hit: boolean; x: number; y: number; nx: number; ny: number; dist: number } {
+    let bestT = maxDist;
+    let hit = false;
+    let hitNx = -dx;
+    let hitNy = -dy;
+
+    const testSegmentVsRect = (rx: number, ry: number, rw: number, rh: number) => {
+      let tmin = 0;
+      let tmax = bestT;
+      let nx = 0;
+      let ny = 0;
+
+      if (Math.abs(dx) < 1e-6) {
+        if (x < rx || x > rx + rw) return;
+      } else {
+        const invX = 1 / dx;
+        let t1 = (rx - x) * invX;
+        let t2 = (rx + rw - x) * invX;
+        let side = -Math.sign(dx);
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+          side = Math.sign(dx);
+        }
+        if (t1 > tmin) {
+          tmin = t1;
+          nx = side;
+          ny = 0;
+        }
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) return;
+      }
+
+      if (Math.abs(dy) < 1e-6) {
+        if (y < ry || y > ry + rh) return;
+      } else {
+        const invY = 1 / dy;
+        let t1 = (ry - y) * invY;
+        let t2 = (ry + rh - y) * invY;
+        let side = -Math.sign(dy);
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+          side = Math.sign(dy);
+        }
+        if (t1 > tmin) {
+          tmin = t1;
+          nx = 0;
+          ny = side;
+        }
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) return;
+      }
+
+      if (tmin >= 0 && tmin < bestT) {
+        bestT = tmin;
+        hit = true;
+        hitNx = nx;
+        hitNy = ny;
+      }
+    };
+
+    for (const w of map.walls) {
+      testSegmentVsRect(w.x, w.y, w.w, w.h);
+    }
+
+    // Arena boundary walls
+    if (dx < -1e-6) {
+      const t = (12 - x) / dx;
+      if (t >= 0 && t < bestT) {
+        bestT = t;
+        hit = true;
+        hitNx = 1;
+        hitNy = 0;
+      }
+    } else if (dx > 1e-6) {
+      const t = (map.width - 12 - x) / dx;
+      if (t >= 0 && t < bestT) {
+        bestT = t;
+        hit = true;
+        hitNx = -1;
+        hitNy = 0;
+      }
+    }
+    if (dy < -1e-6) {
+      const t = (12 - y) / dy;
+      if (t >= 0 && t < bestT) {
+        bestT = t;
+        hit = true;
+        hitNx = 0;
+        hitNy = 1;
+      }
+    } else if (dy > 1e-6) {
+      const t = (map.height - 12 - y) / dy;
+      if (t >= 0 && t < bestT) {
+        bestT = t;
+        hit = true;
+        hitNx = 0;
+        hitNy = -1;
+      }
+    }
+
+    return {
+      hit,
+      x: x + dx * bestT,
+      y: y + dy * bestT,
+      nx: hitNx,
+      ny: hitNy,
+      dist: bestT,
+    };
+  }
+
+  private spawnWallImpactEffect(
+    x: number,
+    y: number,
+    nx: number,
+    ny: number,
+    vx: number,
+    vy: number,
+    color: string,
+    weaponId: WeaponId
+  ): void {
+    const spd = Math.max(1, Math.hypot(vx, vy));
+    const dx = vx / spd;
+    const dy = vy / spd;
+    const dot = dx * nx + dy * ny;
+    const rx = dx - 2 * dot * nx;
+    const ry = dy - 2 * dot * ny;
+    const reflectAngle = Math.atan2(ry, rx);
+
+    // Brackeys-style ImpactEffect burst: directional ricochet sparks + dust puff + chip mark
+    const sparkCount = weaponId === 'sniper' ? 8 : weaponId === 'shotgun' ? 4 : 5;
+    this.spawnParticles(x, y, reflectAngle, sparkCount, 95, color, 1.4, 0.22, true);
+    this.spawnParticles(x, y, reflectAngle, 3, 65, '#ffffff', 1.1, 0.14, true);
+    this.spawnSmoke(x + nx * 2, y + ny * 2, reflectAngle, 2.8, 0.28, 0.22, '#94a3b8');
+
+    this.shockwaves.push({
+      x,
+      y,
+      radius: 1.5,
+      maxRadius: weaponId === 'sniper' ? 10 : 6.5,
+      life: 0.12,
+      maxLife: 0.12,
+      color,
+    });
+
+    if (this.impactChips.length >= 48) this.impactChips.shift();
+    this.impactChips.push({
+      x: x - nx * 0.5,
+      y: y - ny * 0.5,
+      radius: weaponId === 'sniper' ? 2.1 : 1.4,
+      life: 10,
+      maxLife: 10,
+    });
+  }
+
   ingestEvents(events: GameEvent[], localPlayerId: string, players?: PlayerState[]): void {
-    // Coalesce multi-pellet hits against the same enemy in one server tick into a clean summed pop-up
     const aggregatedHits = new Map<
       string,
       {
@@ -179,19 +469,75 @@ export class ArenaRenderer {
     for (const ev of events) {
       if (ev.type === 'shot') {
         const cfg = WEAPONS[ev.weaponId];
+        const firePt = this.getFirePoint(ev.ownerId, ev.x, ev.y, ev.angle, ev.weaponId, players);
         const flashDur =
           ev.weaponId === 'shotgun' || ev.weaponId === 'sniper' || ev.weaponId === 'plasma_launcher'
             ? 0.085
             : 0.055;
         this.muzzleFlashes.push({
-          x: ev.x,
-          y: ev.y,
+          x: firePt.x,
+          y: firePt.y,
           angle: ev.angle,
           life: flashDur,
           maxLife: flashDur,
           weaponId: ev.weaponId,
           color: cfg.color,
         });
+
+        // Brackeys LineRenderer laser/tracer flash from barrel FirePoint on high-velocity railgun & tracer shots
+        if (ev.weaponId === 'sniper') {
+          const map = MAPS[this.currentMapId];
+          const dx = Math.cos(ev.angle);
+          const dy = Math.sin(ev.angle);
+          const wallRay = this.raycastWalls(firePt.x, firePt.y, dx, dy, cfg.range, map);
+          let endX = wallRay.x;
+          let endY = wallRay.y;
+          let hitPlayer = false;
+
+          if (players) {
+            let bestPlayerDist = wallRay.dist;
+            for (const target of players) {
+              if (!target.alive || target.id === ev.ownerId) continue;
+              const toTx = target.x - firePt.x;
+              const toTy = target.y - firePt.y;
+              const proj = toTx * dx + toTy * dy;
+              if (proj <= 0 || proj >= bestPlayerDist) continue;
+              const perpSq = toTx * toTx + toTy * toTy - proj * proj;
+              const hitR = (target.botRole === 'boss' ? 14 : target.botRole === 'tank' ? 12 : PLAYER_RADIUS) + 2;
+              if (perpSq <= hitR * hitR) {
+                bestPlayerDist = proj;
+                endX = firePt.x + dx * proj;
+                endY = firePt.y + dy * proj;
+                hitPlayer = true;
+              }
+            }
+          }
+
+          if (this.beamTracers.length >= 24) this.beamTracers.shift();
+          this.beamTracers.push({
+            x1: firePt.x,
+            y1: firePt.y,
+            x2: endX,
+            y2: endY,
+            color: cfg.color,
+            width: 2.2,
+            life: 0.14,
+            maxLife: 0.14,
+          });
+
+          if (wallRay.hit && !hitPlayer) {
+            this.spawnWallImpactEffect(
+              wallRay.x,
+              wallRay.y,
+              wallRay.nx,
+              wallRay.ny,
+              dx,
+              dy,
+              cfg.color,
+              ev.weaponId
+            );
+          }
+        }
 
         const shooterVis = this.playerVisuals.get(ev.ownerId);
         if (shooterVis) {
@@ -209,9 +555,9 @@ export class ArenaRenderer {
         if (ev.ownerId === localPlayerId) {
           const shakeAmt =
             ev.weaponId === 'shotgun'
-              ? 0.3
+              ? 0.32
               : ev.weaponId === 'sniper'
-              ? 0.34
+              ? 0.36
               : ev.weaponId === 'plasma_launcher'
               ? 0.25
               : ev.weaponId === 'pistol'
@@ -231,22 +577,30 @@ export class ArenaRenderer {
               : 0.75;
           this.kickX = Math.max(-6, Math.min(6, this.kickX - Math.cos(ev.angle) * kickMag));
           this.kickY = Math.max(-6, Math.min(6, this.kickY - Math.sin(ev.angle) * kickMag));
-          this.crosshairRecoil = Math.min(1, this.crosshairRecoil + (ev.weaponId === 'assault_rifle' ? 0.4 : 0.85));
+          this.crosshairRecoil = Math.min(
+            1,
+            this.crosshairRecoil + (ev.weaponId === 'assault_rifle' ? 0.4 : 0.85)
+          );
         }
 
-        // Per-weapon muzzle & casing particles (tightly budgeted for 60 FPS)
+        // Gunsmoke wisp + ballistic brass casings or plasma discharge sparks at FirePoint
         if (ev.weaponId === 'plasma_launcher') {
-          this.spawnParticles(ev.x, ev.y, ev.angle, 4, 65, '#c084fc', 1.8, 0.24);
+          this.spawnParticles(firePt.x, firePt.y, ev.angle, 4, 65, '#c084fc', 1.6, 0.24, true);
+          this.spawnSmoke(firePt.x, firePt.y, ev.angle, 3.2, 0.34, 0.26, '#c4b5fd');
         } else if (ev.weaponId === 'sniper') {
-          this.spawnParticles(ev.x, ev.y, ev.angle, 4, 110, '#6ee7b7', 1.5, 0.22);
+          this.spawnParticles(firePt.x, firePt.y, ev.angle, 5, 130, '#6ee7b7', 1.4, 0.22, true);
+          this.spawnSmoke(firePt.x, firePt.y, ev.angle, 3.4, 0.42, 0.24, '#cbd5e1');
         } else if (ev.weaponId === 'shotgun') {
-          this.spawnParticles(ev.x, ev.y, ev.angle, 5, 95, '#fdba74', 1.8, 0.24);
-          this.spawnParticles(ev.x, ev.y, ev.angle + Math.PI * 0.55, 1, 55, '#f87171', 1.6, 0.32);
+          this.spawnParticles(firePt.x, firePt.y, ev.angle, 6, 105, '#fdba74', 1.6, 0.24, true);
+          this.spawnSmoke(firePt.x, firePt.y, ev.angle, 4.4, 0.48, 0.32, '#94a3b8');
+          this.spawnCasing(firePt.x, firePt.y, ev.angle, '#ef4444', 3.0);
         } else {
-          const sideAngle = ev.angle + Math.PI * 0.5;
-          this.spawnParticles(ev.x, ev.y, sideAngle, 2, 48, '#fcd34d', 1.4, 0.3);
+          this.spawnParticles(firePt.x, firePt.y, ev.angle, 2, 72, '#fde68a', 1.1, 0.16, true);
+          this.spawnSmoke(firePt.x, firePt.y, ev.angle, 2.5, 0.28, 0.18, '#94a3b8');
+          this.spawnCasing(firePt.x, firePt.y, ev.angle, '#eab308', ev.weaponId === 'pistol' ? 2.1 : 2.5);
         }
       } else if (ev.type === 'hit') {
+        this.recentHitPoints.push({ x: ev.x, y: ev.y, age: 0.12 });
         const isEnemyHitByLocal =
           ev.attackerId === localPlayerId && ev.targetId !== localPlayerId;
 
@@ -301,9 +655,9 @@ export class ArenaRenderer {
             x: ev.x,
             y: ev.y,
             radius: 4,
-            maxRadius: 20,
-            life: 0.18,
-            maxLife: 0.18,
+            maxRadius: 22,
+            life: 0.2,
+            maxLife: 0.2,
             color: '#22d3ee',
           });
         }
@@ -312,11 +666,12 @@ export class ArenaRenderer {
           ev.x,
           ev.y,
           Math.random() * Math.PI * 2,
-          ev.shieldBreak ? 12 : 5,
-          ev.shieldBreak ? 125 : 75,
+          ev.shieldBreak ? 12 : 6,
+          ev.shieldBreak ? 135 : 85,
           ev.shieldHit ? '#38bdf8' : '#f43f5e',
-          2,
-          0.3
+          1.7,
+          0.28,
+          true
         );
 
         const key = `${ev.attackerId}->${ev.targetId}`;
@@ -340,18 +695,32 @@ export class ArenaRenderer {
           });
         }
       } else if (ev.type === 'explosion') {
+        this.recentHitPoints.push({ x: ev.x, y: ev.y, age: 0.14 });
         this.shockwaves.push({
           x: ev.x,
           y: ev.y,
           radius: 6,
           maxRadius: ev.radius,
-          life: 0.28,
-          maxLife: 0.28,
+          life: 0.3,
+          maxLife: 0.3,
           color: ev.color,
         });
-        this.spawnParticles(ev.x, ev.y, 0, 16, 155, ev.color, 2.5, 0.42);
-        this.spawnParticles(ev.x, ev.y, 0, 10, 95, '#fbbf24', 2, 0.32);
-        this.addShake(0.48);
+        this.spawnScorch(ev.x, ev.y, Math.max(14, ev.radius * 0.58));
+        this.spawnParticles(ev.x, ev.y, 0, 18, 175, ev.color, 2.2, 0.44, true);
+        this.spawnParticles(ev.x, ev.y, 0, 10, 105, '#fbbf24', 1.8, 0.32, true);
+        for (let s = 0; s < 4; s++) {
+          const a = Math.random() * Math.PI * 2;
+          this.spawnSmoke(
+            ev.x + Math.cos(a) * 6,
+            ev.y + Math.sin(a) * 6,
+            a,
+            8 + Math.random() * 5,
+            0.75,
+            0.35,
+            '#334155'
+          );
+        }
+        this.addShake(0.5);
       } else if (ev.type === 'melee') {
         this.meleeArcs.push({
           x: ev.x,
@@ -381,8 +750,8 @@ export class ArenaRenderer {
         this.deathBursts.push({
           x: ev.x,
           y: ev.y,
-          life: isBoss ? 0.22 : 0.14,
-          maxLife: isBoss ? 0.22 : 0.14,
+          life: isBoss ? 0.24 : 0.16,
+          maxLife: isBoss ? 0.24 : 0.16,
           color: burstColor,
           isBoss,
         });
@@ -390,28 +759,30 @@ export class ArenaRenderer {
           x: ev.x,
           y: ev.y,
           radius: 4,
-          maxRadius: isBoss ? 44 : 24,
-          life: isBoss ? 0.32 : 0.22,
-          maxLife: isBoss ? 0.32 : 0.22,
+          maxRadius: isBoss ? 46 : 25,
+          life: isBoss ? 0.34 : 0.22,
+          maxLife: isBoss ? 0.34 : 0.22,
           color: burstColor,
         });
+        this.spawnScorch(ev.x, ev.y, isBoss ? 22 : 12);
         if (isBoss) {
           this.shockwaves.push({
             x: ev.x,
             y: ev.y,
             radius: 2,
-            maxRadius: 30,
+            maxRadius: 32,
             life: 0.24,
             maxLife: 0.24,
             color: '#f43f5e',
           });
-          this.addShake(0.55);
+          this.addShake(0.58);
         } else if (ev.killerId === localPlayerId || ev.victimId === localPlayerId) {
-          this.addShake(0.22);
+          this.addShake(0.24);
         }
 
-        this.spawnParticles(ev.x, ev.y, 0, isBoss ? 22 : 14, isBoss ? 165 : 125, burstColor, 2.2, 0.48);
-        this.spawnParticles(ev.x, ev.y, 0, isBoss ? 10 : 6, 90, '#ffffff', 1.5, 0.25);
+        this.spawnParticles(ev.x, ev.y, 0, isBoss ? 24 : 14, isBoss ? 175 : 130, burstColor, 2.0, 0.48, true);
+        this.spawnParticles(ev.x, ev.y, 0, isBoss ? 10 : 6, 95, '#ffffff', 1.4, 0.25, true);
+        this.spawnSmoke(ev.x, ev.y, 0, isBoss ? 12 : 7, 0.65, 0.3, '#1e293b');
 
         if (ev.victimId === localPlayerId && ev.killerId && ev.killerId !== localPlayerId) {
           this.deathCam = {
@@ -487,9 +858,10 @@ export class ArenaRenderer {
     speed: number,
     color: string,
     size: number,
-    life: number
+    life: number,
+    streak = false
   ): void {
-    const spread = count > 4 ? Math.PI * 2 : 0.7;
+    const spread = count > 4 ? Math.PI * 2 : 0.75;
     for (let i = 0; i < count; i++) {
       if (this.particles.length >= 220) this.particles.shift();
       const a = baseAngle + (Math.random() - 0.5) * spread;
@@ -503,8 +875,67 @@ export class ArenaRenderer {
         maxLife: life,
         size,
         color,
+        streak,
       });
     }
+  }
+
+  private spawnCasing(x: number, y: number, fireAngle: number, color: string, length: number): void {
+    if (this.casings.length >= 45) this.casings.shift();
+    const ejectA = fireAngle + Math.PI * 0.52 + (Math.random() - 0.5) * 0.4;
+    const spd = 28 + Math.random() * 24;
+    this.casings.push({
+      x: x - Math.cos(fireAngle) * 5,
+      y: y - Math.sin(fireAngle) * 5,
+      vx: Math.cos(ejectA) * spd,
+      vy: Math.sin(ejectA) * spd,
+      z: 3,
+      vz: 26 + Math.random() * 14,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 26,
+      life: 1.5,
+      maxLife: 1.5,
+      color,
+      length,
+    });
+  }
+
+  private spawnSmoke(
+    x: number,
+    y: number,
+    angle: number,
+    radius: number,
+    life: number,
+    maxAlpha: number,
+    color: string
+  ): void {
+    if (this.smokePuffs.length >= 48) this.smokePuffs.shift();
+    const spd = 14 + Math.random() * 16;
+    const a = angle + (Math.random() - 0.5) * 0.5;
+    this.smokePuffs.push({
+      x,
+      y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd - 4,
+      radius,
+      growRate: radius * 1.4,
+      life,
+      maxLife: life,
+      maxAlpha,
+      color,
+    });
+  }
+
+  private spawnScorch(x: number, y: number, radius: number): void {
+    if (this.scorchMarks.length >= 24) this.scorchMarks.shift();
+    this.scorchMarks.push({
+      x,
+      y,
+      radius,
+      life: 14,
+      maxLife: 14,
+      seed: Math.random() * 100,
+    });
   }
 
   stepEffects(dt: number): void {
@@ -534,10 +965,51 @@ export class ArenaRenderer {
       const p = this.particles[i];
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vx *= 0.92;
-      p.vy *= 0.92;
+      p.vx *= 0.9;
+      p.vy *= 0.9;
       p.life -= dt;
       if (p.life <= 0) this.particles.splice(i, 1);
+    }
+
+    for (let i = this.casings.length - 1; i >= 0; i--) {
+      const c = this.casings[i];
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.z += c.vz * dt;
+      c.vz -= 125 * dt;
+      if (c.z <= 0) {
+        c.z = 0;
+        if (Math.abs(c.vz) > 10) {
+          c.vz = -c.vz * 0.42;
+          c.vx *= 0.6;
+          c.vy *= 0.6;
+          c.spin *= 0.55;
+        } else {
+          c.vz = 0;
+          c.vx *= 0.82;
+          c.vy *= 0.82;
+          c.spin *= 0.8;
+        }
+      }
+      c.angle += c.spin * dt;
+      c.life -= dt;
+      if (c.life <= 0) this.casings.splice(i, 1);
+    }
+
+    for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
+      const sm = this.smokePuffs[i];
+      sm.x += sm.vx * dt;
+      sm.y += sm.vy * dt;
+      sm.vx *= 0.92;
+      sm.vy *= 0.92;
+      sm.radius += sm.growRate * dt;
+      sm.life -= dt;
+      if (sm.life <= 0) this.smokePuffs.splice(i, 1);
+    }
+
+    for (let i = this.scorchMarks.length - 1; i >= 0; i--) {
+      this.scorchMarks[i].life -= dt;
+      if (this.scorchMarks[i].life <= 0) this.scorchMarks.splice(i, 1);
     }
 
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
@@ -557,7 +1029,7 @@ export class ArenaRenderer {
       ft.x += ft.vx * dt;
       ft.y += ft.vy * dt;
       ft.vx *= 0.92;
-      ft.vy += 42 * dt; // Gentle gravity arc so pop-ups settle instead of drifting linearly
+      ft.vy += 42 * dt;
       ft.life -= dt;
       if (ft.life <= 0) this.floatingTexts.splice(i, 1);
     }
@@ -567,9 +1039,428 @@ export class ArenaRenderer {
       if (this.muzzleFlashes[i].life <= 0) this.muzzleFlashes.splice(i, 1);
     }
 
+    for (let i = this.beamTracers.length - 1; i >= 0; i--) {
+      this.beamTracers[i].life -= dt;
+      if (this.beamTracers[i].life <= 0) this.beamTracers.splice(i, 1);
+    }
+
+    for (let i = this.impactChips.length - 1; i >= 0; i--) {
+      this.impactChips[i].life -= dt;
+      if (this.impactChips[i].life <= 0) this.impactChips.splice(i, 1);
+    }
+
+    for (let i = this.recentHitPoints.length - 1; i >= 0; i--) {
+      this.recentHitPoints[i].age -= dt;
+      if (this.recentHitPoints[i].age <= 0) this.recentHitPoints.splice(i, 1);
+    }
+
     for (let i = this.meleeArcs.length - 1; i >= 0; i--) {
       this.meleeArcs[i].life -= dt;
       if (this.meleeArcs[i].life <= 0) this.meleeArcs.splice(i, 1);
+    }
+  }
+
+  private getGlowSprite(color: string): HTMLCanvasElement {
+    let sprite = this.glowSprites.get(color);
+    if (sprite) return sprite;
+
+    sprite = document.createElement('canvas');
+    sprite.width = 64;
+    sprite.height = 64;
+    const gctx = sprite.getContext('2d');
+    if (gctx) {
+      const grad = gctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      grad.addColorStop(0, color);
+      grad.addColorStop(0.28, this.withAlpha(color, 0.52));
+      grad.addColorStop(0.65, this.withAlpha(color, 0.14));
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      gctx.fillStyle = grad;
+      gctx.fillRect(0, 0, 64, 64);
+    }
+    this.glowSprites.set(color, sprite);
+    return sprite;
+  }
+
+  private withAlpha(hexOrColor: string, alpha: number): string {
+    if (hexOrColor.startsWith('#') && (hexOrColor.length === 7 || hexOrColor.length === 4)) {
+      let r = 255;
+      let g = 255;
+      let b = 255;
+      if (hexOrColor.length === 7) {
+        r = parseInt(hexOrColor.slice(1, 3), 16);
+        g = parseInt(hexOrColor.slice(3, 5), 16);
+        b = parseInt(hexOrColor.slice(5, 7), 16);
+      } else {
+        r = parseInt(hexOrColor[1] + hexOrColor[1], 16);
+        g = parseInt(hexOrColor[2] + hexOrColor[2], 16);
+        b = parseInt(hexOrColor[3] + hexOrColor[3], 16);
+      }
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    return hexOrColor;
+  }
+
+  private stampGlow(x: number, y: number, radius: number, color: string, alpha = 1): void {
+    const sprite = this.getGlowSprite(color);
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sprite, x - radius, y - radius, radius * 2, radius * 2);
+    ctx.restore();
+  }
+
+  private getVignetteCanvas(): HTMLCanvasElement {
+    if (this.vignetteCanvas) return this.vignetteCanvas;
+    const c = document.createElement('canvas');
+    c.width = CANVAS_WIDTH * RENDER_SCALE;
+    c.height = CANVAS_HEIGHT * RENDER_SCALE;
+    const vctx = c.getContext('2d');
+    if (vctx) {
+      const cx = c.width / 2;
+      const cy = c.height / 2;
+      const grad = vctx.createRadialGradient(cx, cy, c.height * 0.34, cx, cy, c.width * 0.66);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      grad.addColorStop(0.65, 'rgba(4, 7, 13, 0.14)');
+      grad.addColorStop(1, 'rgba(2, 4, 9, 0.56)');
+      vctx.fillStyle = grad;
+      vctx.fillRect(0, 0, c.width, c.height);
+    }
+    this.vignetteCanvas = c;
+    return c;
+  }
+
+  private getMapEnvironment(map: MapDefinition): BakedMapEnvironment {
+    const cached = this.mapCache.get(map.id);
+    if (cached) return cached;
+
+    const wPx = map.width * RENDER_SCALE;
+    const hPx = map.height * RENDER_SCALE;
+
+    const floorCanvas = document.createElement('canvas');
+    floorCanvas.width = wPx;
+    floorCanvas.height = hPx;
+    const fctx = floorCanvas.getContext('2d', { alpha: false })!;
+    fctx.scale(RENDER_SCALE, RENDER_SCALE);
+
+    // Map-calibrated material palette
+    const isFoundry = map.id === 'foundry_sector';
+    const isCryo = map.id === 'cryo_outpost';
+    const baseBg = isFoundry ? '#121318' : isCryo ? '#0d1622' : '#0b111b';
+    const plateLight = isFoundry ? '#181a21' : isCryo ? '#121e2e' : '#101826';
+    const plateDark = isFoundry ? '#0e1015' : isCryo ? '#0b131e' : '#090e17';
+    const seamDark = 'rgba(2, 4, 8, 0.72)';
+    const edgeRim = isCryo
+      ? 'rgba(186, 230, 253, 0.055)'
+      : isFoundry
+      ? 'rgba(251, 191, 36, 0.04)'
+      : 'rgba(148, 163, 184, 0.05)';
+
+    fctx.fillStyle = baseBg;
+    fctx.fillRect(0, 0, map.width, map.height);
+
+    // Subtle overhead directional studio ambient light falloff across the arena center
+    const arenaLight = fctx.createRadialGradient(
+      map.width * 0.5,
+      map.height * 0.45,
+      30,
+      map.width * 0.5,
+      map.height * 0.5,
+      Math.max(map.width, map.height) * 0.65
+    );
+    arenaLight.addColorStop(0, isCryo ? 'rgba(56, 189, 248, 0.07)' : isFoundry ? 'rgba(251, 146, 60, 0.06)' : 'rgba(34, 211, 238, 0.05)');
+    arenaLight.addColorStop(1, 'rgba(0, 0, 0, 0.25)');
+    fctx.fillStyle = arenaLight;
+    fctx.fillRect(0, 0, map.width, map.height);
+
+    // Brushed steel / tactical floor plates (32x32 grid with deterministic weathering & vents)
+    const tile = 32;
+    const cols = Math.ceil(map.width / tile);
+    const rows = Math.ceil(map.height / tile);
+
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        const tx = gx * tile;
+        const ty = gy * tile;
+        const rnd = hash2d(gx + 3, gy + 7);
+        const rnd2 = hash2d(gx * 2 + 11, gy * 3 + 5);
+
+        // Subtle panel tone variation
+        fctx.fillStyle = rnd > 0.52 ? plateLight : plateDark;
+        fctx.fillRect(tx + 1, ty + 1, tile - 2, tile - 2);
+
+        // Subtle metallic brushed sheen streaks
+        if (rnd2 > 0.35) {
+          fctx.fillStyle = 'rgba(255, 255, 255, 0.015)';
+          fctx.fillRect(tx + 2, ty + 4 + Math.floor(rnd * 14), tile - 4, 2);
+        }
+
+        // Occasional industrial floor grate vent
+        if (rnd > 0.87 && gx > 1 && gx < cols - 2 && gy > 1 && gy < rows - 2) {
+          fctx.fillStyle = '#070a10';
+          fctx.fillRect(tx + 6, ty + 6, tile - 12, tile - 12);
+          fctx.fillStyle = '#1e293b';
+          for (let s = 8; s < tile - 8; s += 3) {
+            fctx.fillRect(tx + 7, ty + s, tile - 14, 1.4);
+          }
+          fctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+          fctx.lineWidth = 0.6;
+          fctx.strokeRect(tx + 6, ty + 6, tile - 12, tile - 12);
+        }
+
+        // Beveled panel rim + recessed shadow seam + corner micro-rivets
+        fctx.fillStyle = edgeRim;
+        fctx.fillRect(tx + 1, ty + 1, tile - 2, 1);
+        fctx.fillRect(tx + 1, ty + 1, 1, tile - 2);
+
+        fctx.fillStyle = seamDark;
+        fctx.fillRect(tx, ty + tile - 1, tile, 1);
+        fctx.fillRect(tx + tile - 1, ty, 1, tile);
+
+        fctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
+        fctx.fillRect(tx + 3, ty + 3, 1, 1);
+        fctx.fillRect(tx + tile - 4, ty + 3, 1, 1);
+        fctx.fillRect(tx + 3, ty + tile - 4, 1, 1);
+        fctx.fillRect(tx + tile - 4, ty + tile - 4, 1, 1);
+      }
+    }
+
+    // Subtle micro-scuff & concrete speckle pass
+    for (let i = 0; i < 650; i++) {
+      const sx = hash2d(i, 19) * map.width;
+      const sy = hash2d(i, 47) * map.height;
+      const dark = hash2d(i, 83) > 0.5;
+      fctx.fillStyle = dark ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.025)';
+      fctx.fillRect(sx, sy, 1.5, 1);
+    }
+
+    // Tactical floor decals (hazard chevrons, armored spawn pads, lane conduits)
+    for (const d of map.decals) {
+      if (d.style === 'hazard') {
+        fctx.save();
+        fctx.beginPath();
+        fctx.rect(d.x, d.y, d.w, d.h);
+        fctx.clip();
+        fctx.fillStyle = 'rgba(15, 20, 29, 0.85)';
+        fctx.fillRect(d.x, d.y, d.w, d.h);
+
+        fctx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
+        fctx.lineWidth = 4;
+        for (let sx = d.x - d.h; sx < d.x + d.w + d.h; sx += 10) {
+          fctx.beginPath();
+          fctx.moveTo(sx, d.y + d.h);
+          fctx.lineTo(sx + d.h, d.y);
+          fctx.stroke();
+        }
+        fctx.restore();
+        fctx.strokeStyle = 'rgba(251, 191, 36, 0.34)';
+        fctx.lineWidth = 1;
+        fctx.strokeRect(d.x + 0.5, d.y + 0.5, d.w - 1, d.h - 1);
+      } else if (d.style === 'pad') {
+        const isAlphaSide = d.x < map.width / 2;
+        const padGlow = isAlphaSide ? 'rgba(34, 211, 238, 0.11)' : 'rgba(244, 63, 94, 0.11)';
+        const padStroke = isAlphaSide ? 'rgba(34, 211, 238, 0.34)' : 'rgba(244, 63, 94, 0.34)';
+        fctx.fillStyle = padGlow;
+        fctx.fillRect(d.x, d.y, d.w, d.h);
+        fctx.strokeStyle = padStroke;
+        fctx.lineWidth = 1;
+        fctx.strokeRect(d.x + 1.5, d.y + 1.5, d.w - 3, d.h - 3);
+        // Corner anchor plates
+        fctx.fillStyle = padStroke;
+        fctx.fillRect(d.x + 1, d.y + 1, 5, 2);
+        fctx.fillRect(d.x + d.w - 6, d.y + 1, 5, 2);
+        fctx.fillRect(d.x + 1, d.y + d.h - 3, 5, 2);
+        fctx.fillRect(d.x + d.w - 6, d.y + d.h - 3, 5, 2);
+      } else {
+        fctx.fillStyle = 'rgba(148, 163, 184, 0.045)';
+        fctx.fillRect(d.x, d.y, d.w, d.h);
+        fctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+        fctx.lineWidth = 0.8;
+        fctx.strokeRect(d.x + 0.5, d.y + 0.5, d.w - 1, d.h - 1);
+      }
+    }
+
+    // Baked Ambient Occlusion & directional drop shadows under walls onto floor
+    for (const w of map.walls) {
+      // Soft directional shadow cast toward bottom-right (+5, +6)
+      fctx.fillStyle = 'rgba(2, 4, 9, 0.32)';
+      fctx.fillRect(w.x + 3, w.y + 4, w.w + 3, w.h + 3);
+      fctx.fillStyle = 'rgba(2, 4, 9, 0.48)';
+      fctx.fillRect(w.x + 1.5, w.y + 2.5, w.w + 1, w.h + 1.5);
+      // Tight contact AO halo
+      fctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+      fctx.lineWidth = 3;
+      fctx.strokeRect(w.x, w.y, w.w, w.h);
+    }
+
+    // Bake architectural 2.5D walls onto wallCanvas
+    const wallCanvas = document.createElement('canvas');
+    wallCanvas.width = wPx;
+    wallCanvas.height = hPx;
+    const wctx = wallCanvas.getContext('2d')!;
+    wctx.scale(RENDER_SCALE, RENDER_SCALE);
+
+    for (const w of map.walls) {
+      if (w.kind === 'crate') {
+        // Heavy riveted steel cargo crate with diagonal structural bracing
+        wctx.fillStyle = '#1e293b';
+        wctx.fillRect(w.x, w.y, w.w, w.h);
+
+        const crateGrad = wctx.createLinearGradient(w.x, w.y, w.x, w.y + w.h);
+        crateGrad.addColorStop(0, '#475569');
+        crateGrad.addColorStop(0.75, '#334155');
+        crateGrad.addColorStop(1, '#1e293b');
+        wctx.fillStyle = crateGrad;
+        wctx.fillRect(w.x + 1, w.y + 1, w.w - 2, w.h - 4);
+
+        // Recessed inner bay & X-rib
+        if (w.w >= 14 && w.h >= 14) {
+          wctx.fillStyle = '#263347';
+          wctx.fillRect(w.x + 3.5, w.y + 3.5, w.w - 7, w.h - 9);
+          wctx.strokeStyle = '#3f506b';
+          wctx.lineWidth = 1.4;
+          wctx.beginPath();
+          wctx.moveTo(w.x + 4, w.y + 4);
+          wctx.lineTo(w.x + w.w - 4, w.y + w.h - 6);
+          wctx.moveTo(w.x + w.w - 4, w.y + 4);
+          wctx.lineTo(w.x + 4, w.y + w.h - 6);
+          wctx.stroke();
+        }
+
+        // Specular top edge & rivets
+        wctx.fillStyle = 'rgba(226, 232, 240, 0.25)';
+        wctx.fillRect(w.x + 1, w.y + 1, w.w - 2, 1.2);
+        wctx.fillStyle = '#94a3b8';
+        wctx.fillRect(w.x + 2, w.y + 2, 1.2, 1.2);
+        wctx.fillRect(w.x + w.w - 3.2, w.y + 2, 1.2, 1.2);
+        wctx.fillRect(w.x + 2, w.y + w.h - 5.2, 1.2, 1.2);
+        wctx.fillRect(w.x + w.w - 3.2, w.y + w.h - 5.2, 1.2, 1.2);
+
+        wctx.strokeStyle = '#0f172a';
+        wctx.lineWidth = 1;
+        wctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+      } else if (w.kind === 'pillar') {
+        // Armored pylon with chamfered core and recessed neon telemetry core
+        wctx.fillStyle = '#111827';
+        wctx.fillRect(w.x, w.y, w.w, w.h);
+
+        const pilGrad = wctx.createLinearGradient(w.x, w.y, w.x + w.w, w.y + w.h);
+        pilGrad.addColorStop(0, '#334155');
+        pilGrad.addColorStop(1, '#1e293b');
+        wctx.fillStyle = pilGrad;
+        wctx.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 6);
+
+        // Top metallic specular cap
+        wctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+        wctx.fillRect(w.x + 2, w.y + 2, w.w - 4, 1.2);
+
+        // Recessed emitter housing
+        const cx = w.x + w.w / 2;
+        const cy = w.y + w.h / 2 - 1;
+        wctx.fillStyle = '#090d14';
+        wctx.fillRect(cx - 4, cy - 4, 8, 8);
+        wctx.fillStyle = map.themeColor;
+        wctx.fillRect(cx - 2.5, cy - 2.5, 5, 5);
+        wctx.fillStyle = '#ffffff';
+        wctx.fillRect(cx - 1, cy - 1, 2, 2);
+
+        wctx.strokeStyle = '#090d14';
+        wctx.lineWidth = 1;
+        wctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+      } else {
+        // Composite reinforced bunker wall with segmented armored cladding & front elevation face
+        const frontLip = Math.min(6, Math.max(4, Math.floor(w.h * 0.22)));
+        const topH = Math.max(4, w.h - frontLip);
+
+        // Front vertical elevation wall face (darker shaded steel)
+        wctx.fillStyle = '#111927';
+        wctx.fillRect(w.x, w.y, w.w, w.h);
+
+        // Top horizontal roof armor plate
+        const topGrad = wctx.createLinearGradient(w.x, w.y, w.x, w.y + topH);
+        topGrad.addColorStop(0, '#334259');
+        topGrad.addColorStop(1, '#1e293b');
+        wctx.fillStyle = topGrad;
+        wctx.fillRect(w.x, w.y, w.w, topH);
+
+        // Segmented panel joints every 28px along long walls
+        wctx.strokeStyle = 'rgba(9, 13, 20, 0.55)';
+        wctx.lineWidth = 1;
+        if (w.w > w.h) {
+          for (let sx = w.x + 28; sx < w.x + w.w - 12; sx += 28) {
+            wctx.beginPath();
+            wctx.moveTo(sx, w.y + 1);
+            wctx.lineTo(sx, w.y + w.h - 1);
+            wctx.stroke();
+          }
+        } else {
+          for (let sy = w.y + 28; sy < w.y + w.h - 12; sy += 28) {
+            wctx.beginPath();
+            wctx.moveTo(w.x + 1, sy);
+            wctx.lineTo(w.x + w.w - 1, sy);
+            wctx.stroke();
+          }
+        }
+
+        // Top specular rim & subtle theme trim line on lower lip
+        wctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+        wctx.fillRect(w.x + 1, w.y + 1, w.w - 2, 1.3);
+        wctx.fillStyle = this.withAlpha(map.themeColor, 0.35);
+        wctx.fillRect(w.x + 1, w.y + topH - 1, w.w - 2, 1);
+
+        wctx.strokeStyle = '#090d14';
+        wctx.lineWidth = 1;
+        wctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+      }
+    }
+
+    const env: BakedMapEnvironment = { floorCanvas, wallCanvas };
+    this.mapCache.set(map.id, env);
+    return env;
+  }
+
+  private trackProjectileImpacts(snapshot: WorldSnapshot, map: MapDefinition): void {
+    const activeIds = new Set<number>();
+    for (const pr of snapshot.projectiles) {
+      activeIds.add(pr.id);
+    }
+
+    for (const [id, prev] of this.prevProjectiles.entries()) {
+      if (activeIds.has(id) || prev.weaponId === 'sniper') continue;
+      // Check if this projectile hit a player or exploded instead of hitting a wall
+      const hitEnemyOrExploded = this.recentHitPoints.some(
+        (hp) => Math.hypot(hp.x - prev.x, hp.y - prev.y) < 28
+      );
+      if (hitEnemyOrExploded) continue;
+
+      const spd = Math.max(1, Math.hypot(prev.vx, prev.vy));
+      const dx = prev.vx / spd;
+      const dy = prev.vy / spd;
+      const ray = this.raycastWalls(prev.x, prev.y, dx, dy, Math.min(48, spd * 0.08 + 10), map);
+      if (ray.hit) {
+        this.spawnWallImpactEffect(
+          ray.x,
+          ray.y,
+          ray.nx,
+          ray.ny,
+          prev.vx,
+          prev.vy,
+          prev.color,
+          prev.weaponId
+        );
+      }
+    }
+
+    this.prevProjectiles.clear();
+    for (const pr of snapshot.projectiles) {
+      this.prevProjectiles.set(pr.id, {
+        x: pr.x,
+        y: pr.y,
+        vx: pr.vx,
+        vy: pr.vy,
+        weaponId: pr.weaponId,
+        color: pr.color,
+      });
     }
   }
 
@@ -583,14 +1474,15 @@ export class ArenaRenderer {
     nowSec: number,
     dt = 1 / 60
   ): { camX: number; camY: number; nearWeaponPrompt: string | null } {
+    this.currentMapId = snapshot.mapId;
     const map = MAPS[snapshot.mapId];
+    this.trackProjectileImpacts(snapshot, map);
     const localPlayer = renderPlayers.find((p) => p.id === localPlayerId);
 
     if (localPlayer && localPlayer.alive) {
       this.deathCam = null;
     }
 
-    // Track killer's live position during death cam; freeze if killer dies/respawns away
     let deathCamActive = false;
     if (localPlayer && !localPlayer.alive && this.deathCam) {
       deathCamActive = true;
@@ -603,14 +1495,12 @@ export class ArenaRenderer {
         }
       }
       const rawT = Math.min(1, this.deathCam.elapsed / Math.max(0.1, this.deathCam.duration));
-      // Smoothstep ease-in-out pan from corpse to killer's current position
       const ease = rawT * rawT * (3 - 2 * rawT);
       const focusX = this.deathCam.corpseX + (this.deathCam.killerX - this.deathCam.corpseX) * ease;
       const focusY = this.deathCam.corpseY + (this.deathCam.killerY - this.deathCam.corpseY) * ease;
       this.camX = focusX - CANVAS_WIDTH / 2;
       this.camY = focusY - CANVAS_HEIGHT / 2;
     } else if (localPlayer && localPlayer.alive) {
-      // Framerate-independent smooth camera tracking with subtle aim lookahead
       const lookX = Math.cos(localPlayer.aimAngle) * 28;
       const lookY = Math.sin(localPlayer.aimAngle) * 20;
       const targetCamX = localPlayer.x + lookX - CANVAS_WIDTH / 2;
@@ -619,7 +1509,6 @@ export class ArenaRenderer {
       this.camX += (targetCamX - this.camX) * camBlend;
       this.camY += (targetCamY - this.camY) * camBlend;
     } else if (localPlayer) {
-      // Self-kill or environment death: linger on corpse
       this.camX = localPlayer.x - CANVAS_WIDTH / 2;
       this.camY = localPlayer.y - CANVAS_HEIGHT / 2;
     } else {
@@ -631,24 +1520,65 @@ export class ArenaRenderer {
     this.camY = Math.max(0, Math.min(map.height - CANVAS_HEIGHT, this.camY));
 
     const shakeAmt = this.shakeTrauma * this.shakeTrauma * 6;
-    const ox = Math.round(this.camX + this.kickX + (Math.random() - 0.5) * 2 * shakeAmt);
-    const oy = Math.round(this.camY + this.kickY + (Math.random() - 0.5) * 2 * shakeAmt);
+    // Snap to 0.5 world-pixel increments (= exact 1px steps in 960x600 HiDPI buffer)
+    const ox = Math.round((this.camX + this.kickX + (Math.random() - 0.5) * 2 * shakeAmt) * 2) / 2;
+    const oy = Math.round((this.camY + this.kickY + (Math.random() - 0.5) * 2 * shakeAmt) * 2) / 2;
 
     const ctx = this.ctx;
-    ctx.fillStyle = '#0b0f17';
+    ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
+    ctx.fillStyle = '#070b12';
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    const env = this.getMapEnvironment(map);
 
     ctx.save();
     ctx.translate(-ox, -oy);
 
-    this.drawFloor(map, ox, oy);
+    // 1. Pre-baked metallic deck + decals + wall ambient occlusion
+    const sx = Math.max(0, ox);
+    const sy = Math.max(0, oy);
+    const sw = Math.min(map.width - sx, CANVAS_WIDTH + (ox < 0 ? ox : 0));
+    const sh = Math.min(map.height - sy, CANVAS_HEIGHT + (oy < 0 ? oy : 0));
+    if (sw > 0 && sh > 0) {
+      ctx.drawImage(
+        env.floorCanvas,
+        sx * RENDER_SCALE,
+        sy * RENDER_SCALE,
+        sw * RENDER_SCALE,
+        sh * RENDER_SCALE,
+        sx,
+        sy,
+        sw,
+        sh
+      );
+    }
+
+    // 2. Floor decals from combat (scorch craters, bullet chips, bounced shell casings, hazard rails)
+    this.drawScorchMarks();
+    this.drawImpactChips();
     this.drawHazardTracks(snapshot);
     this.drawFlags(snapshot, nowSec);
     if (deathCamActive && this.deathCam) {
       this.drawCorpse(this.deathCam.corpseX, this.deathCam.corpseY, localPlayer?.team ?? 1);
     }
+    this.drawShellCasings();
     const nearWeaponPrompt = this.drawPickups(snapshot, localPlayer, nowSec);
-    this.drawWalls(map, ox, oy);
+
+    // 3. Pre-baked 2.5D armored walls, crates, and pillars (single draw call)
+    if (sw > 0 && sh > 0) {
+      ctx.drawImage(
+        env.wallCanvas,
+        sx * RENDER_SCALE,
+        sy * RENDER_SCALE,
+        sw * RENDER_SCALE,
+        sh * RENDER_SCALE,
+        sx,
+        sy,
+        sw,
+        sh
+      );
+    }
+
     this.drawHazards(snapshot, nowSec);
     this.drawBarrels(snapshot, nowSec);
     this.drawBossTelegraphs(renderPlayers, nowSec);
@@ -658,9 +1588,13 @@ export class ArenaRenderer {
     }
     this.drawProjectiles(snapshot, nowSec);
     this.drawGrenades(snapshot, nowSec);
+    this.drawDynamicLighting(snapshot, nowSec);
     this.drawEffects();
 
     ctx.restore();
+
+    // Subtle cinematic edge vignette (baked once)
+    ctx.drawImage(this.getVignetteCanvas(), 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
     // Subtle death cam crimson vignette + banner
     if (deathCamActive && this.deathCam && localPlayer && localPlayer.deathCamTimer > 0) {
@@ -672,7 +1606,7 @@ export class ArenaRenderer {
 
       const label = `KILLCAM · ${this.deathCam.killerName} [${this.deathCam.weapon}]`;
       const bw = Math.min(260, label.length * 5.2 + 18);
-      ctx.fillStyle = 'rgba(9, 13, 20, 0.86)';
+      ctx.fillStyle = 'rgba(9, 13, 20, 0.88)';
       ctx.fillRect(CANVAS_WIDTH / 2 - bw / 2, CANVAS_HEIGHT - 28, bw, 15);
       ctx.strokeStyle = '#f43f5e';
       ctx.lineWidth = 1;
@@ -695,7 +1629,7 @@ export class ArenaRenderer {
 
     // Pickup prompt above bottom HUD
     if (nearWeaponPrompt) {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
       const w = nearWeaponPrompt.length * 5 + 16;
       ctx.fillRect(CANVAS_WIDTH / 2 - w / 2, CANVAS_HEIGHT - 54, w, 14);
       ctx.strokeStyle = '#fbbf24';
@@ -709,8 +1643,11 @@ export class ArenaRenderer {
 
     // Center world banner (Wave / Flag)
     if (this.bannerText) {
-      ctx.fillStyle = 'rgba(9, 13, 20, 0.78)';
+      ctx.fillStyle = 'rgba(9, 13, 20, 0.82)';
       ctx.fillRect(CANVAS_WIDTH / 2 - 120, 34, 240, 16);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(CANVAS_WIDTH / 2 - 119.5, 34.5, 239, 15);
       ctx.fillStyle = '#22d3ee';
       ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'center';
@@ -722,7 +1659,6 @@ export class ArenaRenderer {
       if (showCrosshair) {
         this.drawCrosshair(mouseCanvasX, mouseCanvasY, localPlayer);
       } else if (this.hitMarkerTimer > 0) {
-        // Touch-device fallback: show hit-marker along aim vector ahead of player
         const hx = Math.max(
           16,
           Math.min(CANVAS_WIDTH - 16, localPlayer.x - ox + Math.cos(localPlayer.aimAngle) * 38)
@@ -731,92 +1667,121 @@ export class ArenaRenderer {
           16,
           Math.min(CANVAS_HEIGHT - 16, localPlayer.y - oy + Math.sin(localPlayer.aimAngle) * 38)
         );
-        this.drawHitMarker(Math.round(hx), Math.round(hy));
+        this.drawHitMarker(hx, hy);
       }
     }
 
     return { camX: ox, camY: oy, nearWeaponPrompt };
   }
 
-  private drawFloor(map: MapDefinition, ox: number, oy: number): void {
+  private drawImpactChips(): void {
     const ctx = this.ctx;
-    const tile = 32;
-    const startX = Math.max(0, Math.floor(ox / tile) * tile);
-    const endX = Math.min(map.width, ox + CANVAS_WIDTH + tile);
-    const startY = Math.max(0, Math.floor(oy / tile) * tile);
-    const endY = Math.min(map.height, oy + CANVAS_HEIGHT + tile);
-
-    ctx.fillStyle = '#0e1420';
-    ctx.fillRect(startX, startY, endX - startX, endY - startY);
-
-    ctx.strokeStyle = '#151f30';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = startX; x <= endX; x += tile) {
-      ctx.moveTo(x + 0.5, startY);
-      ctx.lineTo(x + 0.5, endY);
+    for (const ic of this.impactChips) {
+      const fade = Math.min(1, ic.life / (ic.maxLife * 0.3));
+      ctx.globalAlpha = fade * 0.72;
+      ctx.fillStyle = '#05070c';
+      ctx.beginPath();
+      ctx.arc(ic.x, ic.y, ic.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.arc(ic.x - 0.3, ic.y - 0.3, ic.radius * 0.45, 0, Math.PI * 2);
+      ctx.fill();
     }
-    for (let y = startY; y <= endY; y += tile) {
-      ctx.moveTo(startX, y + 0.5);
-      ctx.lineTo(endX, y + 0.5);
-    }
-    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 
-    // Map tactical floor decals
-    for (const d of map.decals) {
-      if (d.style === 'hazard') {
-        ctx.fillStyle = '#151c29';
-        ctx.fillRect(d.x, d.y, d.w, d.h);
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.22)';
-        ctx.strokeRect(d.x + 1, d.y + 1, d.w - 2, d.h - 2);
-      } else if (d.style === 'pad') {
-        ctx.fillStyle = d.x < map.width / 2 ? 'rgba(34, 211, 238, 0.08)' : 'rgba(244, 63, 94, 0.08)';
-        ctx.fillRect(d.x, d.y, d.w, d.h);
-      } else {
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
-        ctx.fillRect(d.x, d.y, d.w, d.h);
+  private drawScorchMarks(): void {
+    const ctx = this.ctx;
+    for (const sc of this.scorchMarks) {
+      const fade = Math.min(1, sc.life / (sc.maxLife * 0.35));
+      ctx.save();
+      ctx.translate(sc.x, sc.y);
+      ctx.globalAlpha = fade * 0.58;
+
+      ctx.fillStyle = '#05070b';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, sc.radius, sc.radius * 0.82, sc.seed, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = fade * 0.38;
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.arc(0, 0, sc.radius * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Radial blast fissures
+      ctx.strokeStyle = '#090d14';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 6; i++) {
+        const a = sc.seed + (i * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * sc.radius * 0.3, Math.sin(a) * sc.radius * 0.3);
+        ctx.lineTo(Math.cos(a) * sc.radius * 1.15, Math.sin(a) * sc.radius * 1.15);
+        ctx.stroke();
       }
+      ctx.restore();
     }
   }
 
-  private drawWalls(map: MapDefinition, ox: number, oy: number): void {
+  private drawShellCasings(): void {
     const ctx = this.ctx;
-    for (const w of map.walls) {
-      if (
-        w.x + w.w < ox - 16 ||
-        w.x > ox + CANVAS_WIDTH + 16 ||
-        w.y + w.h < oy - 16 ||
-        w.y > oy + CANVAS_HEIGHT + 16
-      ) {
-        continue;
+    for (const c of this.casings) {
+      const alpha = Math.min(1, (c.life / c.maxLife) * 2.5);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      // Tiny shadow on floor below bouncing casing
+      if (c.z > 0.5) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.fillRect(c.x - 1, c.y + 1, c.length, 1);
       }
+      ctx.translate(c.x, c.y - c.z);
+      ctx.rotate(c.angle);
+      ctx.fillStyle = c.color;
+      ctx.fillRect(-c.length / 2, -0.7, c.length, 1.4);
+      ctx.fillStyle = '#fef9c3';
+      ctx.fillRect(-c.length / 2, -0.7, c.length * 0.35, 0.7);
+      ctx.restore();
+    }
+  }
 
-      // Drop shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.fillRect(w.x + 3, w.y + 4, w.w, w.h);
+  private drawDynamicLighting(snapshot: WorldSnapshot, nowSec: number): void {
+    // Additive soft floor light pools from muzzle flashes, blasts, projectiles, hazards & pickups
+    for (const mf of this.muzzleFlashes) {
+      const t = Math.max(0, mf.life / Math.max(0.01, mf.maxLife));
+      const lx = mf.x + Math.cos(mf.angle) * 14;
+      const ly = mf.y + Math.sin(mf.angle) * 14;
+      this.stampGlow(lx, ly, mf.weaponId === 'shotgun' ? 38 : 28, mf.color, t * 0.45);
+    }
 
-      // Wall body + beveled top lip for 2.5D retro pixel depth
-      if (w.kind === 'crate') {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(w.x, w.y, w.w, w.h);
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 6);
-        ctx.strokeStyle = '#64748b';
-        ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
-      } else if (w.kind === 'pillar') {
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(w.x, w.y, w.w, w.h);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(w.x + 3, w.y + 3, w.w - 6, w.h - 8);
-        ctx.fillStyle = map.themeColor;
-        ctx.fillRect(w.x + w.w / 2 - 2, w.y + w.h / 2 - 2, 4, 4);
+    for (const db of this.deathBursts) {
+      const t = Math.max(0, db.life / Math.max(0.01, db.maxLife));
+      this.stampGlow(db.x, db.y, db.isBoss ? 58 : 36, db.color, t * 0.55);
+    }
+
+    for (const pr of snapshot.projectiles) {
+      if (pr.weaponId === 'plasma_launcher') {
+        this.stampGlow(pr.x, pr.y, 20, '#c084fc', 0.42);
+      } else if (pr.weaponId === 'sniper') {
+        this.stampGlow(pr.x, pr.y, 16, '#34d399', 0.32);
       } else {
-        ctx.fillStyle = '#182234';
-        ctx.fillRect(w.x, w.y, w.w, w.h);
-        ctx.fillStyle = '#27354d';
-        ctx.fillRect(w.x, w.y, w.w, Math.max(4, w.h - 5));
-        ctx.fillStyle = '#3b4e6e';
-        ctx.fillRect(w.x, w.y, w.w, 2);
+        this.stampGlow(pr.x, pr.y, 10, pr.color, 0.22);
+      }
+    }
+
+    const pulse = 0.2 + Math.sin(nowSec * 6) * 0.06;
+    for (const h of snapshot.hazards) {
+      this.stampGlow(
+        h.x + h.w / 2,
+        h.y + h.h / 2,
+        24,
+        h.kind === 'piston' ? '#f43f5e' : '#fbbf24',
+        pulse
+      );
+    }
+    for (const fl of snapshot.flags) {
+      if (!fl.carrierId) {
+        this.stampGlow(fl.x, fl.y, 22, fl.team === 1 ? '#22d3ee' : '#f43f5e', 0.24);
       }
     }
   }
@@ -829,23 +1794,39 @@ export class ArenaRenderer {
       const cx2 = h.x2 + h.w / 2;
       const cy2 = h.y2 + h.h / 2;
 
-      ctx.strokeStyle = '#070b12';
-      ctx.lineWidth = 6;
+      // Recessed steel guide trench
+      ctx.strokeStyle = '#06090f';
+      ctx.lineWidth = 8;
       ctx.beginPath();
       ctx.moveTo(cx1, cy1);
       ctx.lineTo(cx2, cy2);
       ctx.stroke();
 
       ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(cx1, cy1);
       ctx.lineTo(cx2, cy2);
       ctx.stroke();
 
-      ctx.fillStyle = h.kind === 'piston' ? '#9f1239' : '#92400e';
-      ctx.fillRect(Math.round(cx1 - 2), Math.round(cy1 - 2), 4, 4);
-      ctx.fillRect(Math.round(cx2 - 2), Math.round(cy2 - 2), 4, 4);
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx1, cy1);
+      ctx.lineTo(cx2, cy2);
+      ctx.stroke();
+
+      // Hydraulic end-stops
+      const endColor = h.kind === 'piston' ? '#be123c' : '#b45309';
+      for (const [ex, ey] of [
+        [cx1, cy1],
+        [cx2, cy2],
+      ]) {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(ex - 4, ey - 4, 8, 8);
+        ctx.fillStyle = endColor;
+        ctx.fillRect(ex - 2, ey - 2, 4, 4);
+      }
     }
   }
 
@@ -854,66 +1835,77 @@ export class ArenaRenderer {
     const blink = Math.floor(nowSec * 8) % 2 === 0;
 
     for (const h of snapshot.hazards) {
-      const hx = Math.round(h.x);
-      const hy = Math.round(h.y);
+      const hx = h.x;
+      const hy = h.y;
       const accent = h.kind === 'piston' ? '#f43f5e' : '#fbbf24';
 
-      // Drop shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.fillRect(hx + 2, hy + 3, h.w, h.h);
+      // Grounded drop shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+      ctx.fillRect(hx + 2.5, hy + 3.5, h.w, h.h);
 
-      // Armored moving chassis
-      ctx.fillStyle = '#1e293b';
+      // Metallic armored chassis with directional bevel
+      ctx.fillStyle = '#0f172a';
       ctx.fillRect(hx, hy, h.w, h.h);
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(hx + 2, hy + 2, h.w - 4, h.h - 5);
+      const grad = ctx.createLinearGradient(hx, hy, hx, hy + h.h);
+      grad.addColorStop(0, '#475569');
+      grad.addColorStop(1, '#1e293b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(hx + 1.5, hy + 1.5, h.w - 3, h.h - 4);
 
-      // Hazard warning border & corner chevrons
+      // Specular rim & warning border
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.fillRect(hx + 1.5, hy + 1.5, h.w - 3, 1);
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1;
       ctx.strokeRect(hx + 0.5, hy + 0.5, h.w - 1, h.h - 1);
 
+      // Corner warning brackets
       ctx.fillStyle = accent;
       ctx.fillRect(hx + 2, hy + 2, 4, 2);
       ctx.fillRect(hx + h.w - 6, hy + 2, 4, 2);
       ctx.fillRect(hx + 2, hy + h.h - 4, 4, 2);
       ctx.fillRect(hx + h.w - 6, hy + h.h - 4, 4, 2);
 
-      // Pulsing kinetic core LED
-      const cx = Math.round(hx + h.w / 2);
-      const cy = Math.round(hy + h.h / 2);
+      // Recessed lens core
+      const cx = hx + h.w / 2;
+      const cy = hy + h.h / 2;
       ctx.fillStyle = '#090d14';
-      ctx.fillRect(cx - 5, cy - 5, 10, 10);
-      ctx.fillStyle = blink ? accent : '#f8fafc';
-      ctx.fillRect(cx - 2, cy - 2, 4, 4);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = blink ? accent : '#fffbeb';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
   private drawBarrels(snapshot: WorldSnapshot, nowSec: number): void {
     const ctx = this.ctx;
     for (const b of snapshot.barrels) {
-      const bx = Math.round(b.x);
-      const by = Math.round(b.y);
+      const bx = b.x;
+      const by = b.y;
 
       if (!b.active) {
-        // Scorched respawn pad with subtle progress arc
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+        ctx.fillStyle = 'rgba(9, 13, 20, 0.6)';
         ctx.beginPath();
-        ctx.arc(bx, by, 7, 0, Math.PI * 2);
+        ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
         ctx.fill();
 
         const pct = Math.max(0, Math.min(1, 1 - b.respawnTimer / 20));
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.5)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(bx, by, 8, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+        ctx.arc(bx, by, 8.2, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
         ctx.stroke();
         continue;
       }
 
-      // Shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.fillRect(bx - 7, by + 5, 14, 5);
+      // Grounded shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(bx + 1.5, by + 5.5, 8, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
 
       if (b.hitFlashTimer > 0) {
         ctx.fillStyle = '#ffffff';
@@ -923,25 +1915,42 @@ export class ArenaRenderer {
         continue;
       }
 
-      // Cylindrical volatile drum
-      ctx.fillStyle = '#991b1b';
-      ctx.fillRect(bx - 7, by - 7, 14, 15);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(bx - 6, by - 8, 12, 14);
-      // Hazard stripe & top cap
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillRect(bx - 6, by - 1, 12, 3);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(bx - 5, by - 7, 10, 4);
-      ctx.fillStyle = '#fca5a5';
-      ctx.fillRect(bx - 3, by - 6, 6, 2);
+      // Cylindrical shaded volatile steel drum
+      const bodyGrad = ctx.createLinearGradient(bx - 7, by, bx + 7, by);
+      bodyGrad.addColorStop(0, '#991b1b');
+      bodyGrad.addColorStop(0.32, '#ef4444');
+      bodyGrad.addColorStop(0.75, '#dc2626');
+      bodyGrad.addColorStop(1, '#7f1d1d');
+      ctx.fillStyle = bodyGrad;
+      ctx.beginPath();
+      ctx.roundRect(bx - 6.5, by - 7.5, 13, 15, 2.5);
+      ctx.fill();
 
-      // Damaged warning pulse when low HP
+      // Reinforced steel ribs + yellow hazmat band
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(bx - 6.5, by - 1, 13, 2.8);
+      ctx.fillStyle = '#450a0a';
+      ctx.fillRect(bx - 6.5, by - 3.2, 13, 0.9);
+      ctx.fillRect(bx - 6.5, by + 3.2, 13, 0.9);
+
+      // Top lid rim + metallic bung plug
+      ctx.fillStyle = '#b91c1c';
+      ctx.beginPath();
+      ctx.ellipse(bx, by - 6.5, 6.2, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fca5a5';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(bx + 1.5, by - 7.2, 2, 1.4);
+
       if (b.hp < b.maxHp) {
         const pulse = Math.floor(nowSec * 14) % 2 === 0;
         ctx.strokeStyle = pulse ? '#fde047' : '#f97316';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx - 7.5, by - 8.5, 15, 17);
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(bx - 7.5, by - 8.5, 15, 17, 3);
+        ctx.stroke();
       }
     }
   }
@@ -953,12 +1962,12 @@ export class ArenaRenderer {
   ): string | null {
     const ctx = this.ctx;
     let prompt: string | null = null;
-    const bob = Math.sin(nowSec * 4.5) * 1.6;
+    const bob = Math.sin(nowSec * 4.2) * 1.4;
 
     for (const pk of snapshot.pickups) {
       if (!pk.active) {
-        // Dimmed pad timer ring
-        ctx.strokeStyle = 'rgba(100, 116, 139, 0.3)';
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.28)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(pk.x, pk.y, 7, 0, Math.PI * 2);
         ctx.stroke();
@@ -974,19 +1983,31 @@ export class ArenaRenderer {
         color = '#fbbf24';
         label = '>';
       } else if (pk.type === 'ammo') {
-        color = '#94a3b8';
+        color = '#cbd5e1';
         label = 'A';
       } else if (pk.type === 'weapon' && pk.weaponId) {
         color = WEAPONS[pk.weaponId].color;
         label = WEAPONS[pk.weaponId].shortName.slice(0, 3);
       }
 
+      // Ground supply pad shadow + subtle glow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(pk.x, pk.y + 5.5, 8.5, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
       const py = pk.y + bob;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-      ctx.fillRect(pk.x - 8, py - 6, 16, 12);
+      ctx.fillStyle = '#0b1220';
+      ctx.beginPath();
+      ctx.roundRect(pk.x - 8.5, py - 6.5, 17, 13, 2);
+      ctx.fill();
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
-      ctx.strokeRect(pk.x - 7.5, py - 5.5, 15, 11);
+      ctx.stroke();
+
+      // Specular metallic top highlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.fillRect(pk.x - 7, py - 5.5, 14, 1.5);
 
       ctx.fillStyle = color;
       ctx.font = 'bold 7px monospace';
@@ -1014,66 +2035,90 @@ export class ArenaRenderer {
     const ctx = this.ctx;
     for (const fl of snapshot.flags) {
       const color = fl.team === 1 ? '#22d3ee' : '#f43f5e';
-      // Home stand circle
+      // Beveled base socket
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.arc(fl.homeX, fl.homeY, 12.5, 0, Math.PI * 2);
+      ctx.fill();
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.arc(fl.homeX, fl.homeY, 12, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (fl.carrierId) continue; // Drawn on carrier
+      if (fl.carrierId) continue;
 
-      const wave = Math.sin(nowSec * 6) * 1.5;
+      // Ground shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(fl.x + 2, fl.y + 2, 6, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Flagpole + metallic finial
       ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(fl.x - 1, fl.y - 12, 2, 14);
+      ctx.fillRect(fl.x - 0.8, fl.y - 13, 1.6, 15);
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(fl.x, fl.y - 13.5, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rippling cloth pennant
+      const w1 = Math.sin(nowSec * 7) * 1.4;
+      const w2 = Math.cos(nowSec * 7) * 1.8;
       ctx.fillStyle = color;
-      ctx.fillRect(fl.x + 1, fl.y - 12 + wave * 0.4, 9, 6);
+      ctx.beginPath();
+      ctx.moveTo(fl.x + 0.8, fl.y - 12.5);
+      ctx.quadraticCurveTo(fl.x + 5.5, fl.y - 12.5 + w1, fl.x + 11, fl.y - 11.5 + w2);
+      ctx.lineTo(fl.x + 10, fl.y - 6.5 + w2);
+      ctx.quadraticCurveTo(fl.x + 5, fl.y - 7 + w1, fl.x + 0.8, fl.y - 6.5);
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
   private drawCorpse(x: number, y: number, team: number): void {
     const ctx = this.ctx;
-    const px = Math.round(x);
-    const py = Math.round(y);
-    ctx.fillStyle = 'rgba(244, 63, 94, 0.22)';
+    ctx.fillStyle = 'rgba(190, 18, 60, 0.25)';
     ctx.beginPath();
-    ctx.arc(px, py, 10, 0, Math.PI * 2);
+    ctx.ellipse(x, y, 11, 8, 0.3, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = team === 2 ? '#881337' : '#164e63';
-    ctx.fillRect(px - 6, py - 4, 12, 8);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(px - 3, py - 2, 6, 4);
-    ctx.strokeStyle = '#fb7185';
-    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(px - 4, py - 4);
-    ctx.lineTo(px + 4, py + 4);
-    ctx.moveTo(px + 4, py - 4);
-    ctx.lineTo(px - 4, py + 4);
+    ctx.roundRect(x - 6, y - 4, 12, 8, 2);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x - 4, y - 4);
+    ctx.lineTo(x + 4, y + 4);
+    ctx.moveTo(x + 4, y - 4);
+    ctx.lineTo(x - 4, y + 4);
     ctx.stroke();
   }
 
   private drawKillerTargetBracket(x: number, y: number, nowSec: number): void {
     const ctx = this.ctx;
-    const px = Math.round(x);
-    const py = Math.round(y);
-    const pulse = Math.round(Math.sin(nowSec * 12) * 1.5);
+    const pulse = Math.sin(nowSec * 12) * 1.5;
     const r = 14 + pulse;
     ctx.strokeStyle = '#f43f5e';
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(px - r, py - r + 4);
-    ctx.lineTo(px - r, py - r);
-    ctx.lineTo(px - r + 4, py - r);
-    ctx.moveTo(px + r - 4, py - r);
-    ctx.lineTo(px + r, py - r);
-    ctx.lineTo(px + r, py - r + 4);
-    ctx.moveTo(px - r, py + r - 4);
-    ctx.lineTo(px - r, py + r);
-    ctx.lineTo(px - r + 4, py + r);
-    ctx.moveTo(px + r - 4, py + r);
-    ctx.lineTo(px + r, py + r);
-    ctx.lineTo(px + r, py + r - 4);
+    ctx.moveTo(x - r, y - r + 4);
+    ctx.lineTo(x - r, y - r);
+    ctx.lineTo(x - r + 4, y - r);
+    ctx.moveTo(x + r - 4, y - r);
+    ctx.lineTo(x + r, y - r);
+    ctx.lineTo(x + r, y - r + 4);
+    ctx.moveTo(x - r, y + r - 4);
+    ctx.lineTo(x - r, y + r);
+    ctx.lineTo(x - r + 4, y + r);
+    ctx.moveTo(x + r - 4, y + r);
+    ctx.lineTo(x + r, y + r);
+    ctx.lineTo(x + r, y + r - 4);
     ctx.stroke();
   }
 
@@ -1084,8 +2129,8 @@ export class ArenaRenderer {
       if (p.bossPhase === 'charge_windup') {
         const a = p.bossChargeAngle ?? p.aimAngle;
         ctx.strokeStyle = Math.floor(nowSec * 16) % 2 === 0 ? '#f43f5e' : '#fbbf24';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
         ctx.lineTo(p.x + Math.cos(a) * 210, p.y + Math.sin(a) * 210);
@@ -1137,7 +2182,6 @@ export class ArenaRenderer {
       vis.prevX = p.x;
       vis.prevY = p.y;
 
-      // Guard against respawn teleports producing a fake speed spike
       const frameSpeed = moveDist > 45 ? 0 : moveDist / safeDt;
       const velSpeed = Math.hypot(p.vx, p.vy);
       const targetSpeed = Math.min(260, Math.max(frameSpeed, velSpeed * 0.75));
@@ -1166,10 +2210,10 @@ export class ArenaRenderer {
         primary: '#0891b2',
         secondary: '#22d3ee',
         highlight: '#cffafe',
-        dark: '#082f49',
-        visor: '#ffffff',
+        dark: '#0a2538',
+        visor: '#e0f2fe',
         ringColor: '#22d3ee',
-        glowRgba: 'rgba(34, 211, 238, 0.20)',
+        glowRgba: 'rgba(34, 211, 238, 0.16)',
         roleKind: 'self',
       };
     }
@@ -1179,10 +2223,10 @@ export class ArenaRenderer {
         primary: '#be123c',
         secondary: '#f43f5e',
         highlight: '#fda4af',
-        dark: '#3b0716',
-        visor: '#fde047',
+        dark: '#310a15',
+        visor: '#fef08a',
         ringColor: '#f43f5e',
-        glowRgba: 'rgba(244, 63, 94, 0.26)',
+        glowRgba: 'rgba(244, 63, 94, 0.22)',
         roleKind: 'boss',
       };
     }
@@ -1192,10 +2236,10 @@ export class ArenaRenderer {
         primary: '#6d28d9',
         secondary: '#a78bfa',
         highlight: '#ddd6fe',
-        dark: '#2e1065',
+        dark: '#25104d',
         visor: '#fb7185',
         ringColor: '#a78bfa',
-        glowRgba: 'rgba(167, 139, 250, 0.22)',
+        glowRgba: 'rgba(167, 139, 250, 0.18)',
         roleKind: 'tank',
       };
     }
@@ -1205,10 +2249,10 @@ export class ArenaRenderer {
         primary: '#ea580c',
         secondary: '#fb923c',
         highlight: '#fed7aa',
-        dark: '#431407',
+        dark: '#3b1507',
         visor: '#fef08a',
         ringColor: '#fb923c',
-        glowRgba: 'rgba(251, 146, 60, 0.22)',
+        glowRgba: 'rgba(251, 146, 60, 0.18)',
         roleKind: 'chaser',
       };
     }
@@ -1222,10 +2266,10 @@ export class ArenaRenderer {
         primary: '#0284c7',
         secondary: '#38bdf8',
         highlight: '#bae6fd',
-        dark: '#0c2d48',
-        visor: '#34d399',
+        dark: '#0c2840',
+        visor: '#6ee7b7',
         ringColor: '#34d399',
-        glowRgba: 'rgba(52, 211, 153, 0.16)',
+        glowRgba: 'rgba(52, 211, 153, 0.14)',
         roleKind: 'ally',
       };
     }
@@ -1234,10 +2278,10 @@ export class ArenaRenderer {
       primary: '#e11d48',
       secondary: '#fb7185',
       highlight: '#fecdd3',
-      dark: '#4c0519',
+      dark: '#3f0717',
       visor: '#fde047',
       ringColor: '#f43f5e',
-      glowRgba: 'rgba(244, 63, 94, 0.18)',
+      glowRgba: 'rgba(244, 63, 94, 0.15)',
       roleKind: 'enemy',
     };
   }
@@ -1253,7 +2297,6 @@ export class ArenaRenderer {
     this.updatePlayerVisuals(players, dt);
     const localPlayer = players.find((p) => p.id === localPlayerId);
 
-    // Draw local player last so they always remain crisply visible in close-quarters brawls
     const ordered = [...players].sort((a, b) => {
       if (a.id === localPlayerId) return 1;
       if (b.id === localPlayerId) return -1;
@@ -1284,21 +2327,14 @@ export class ArenaRenderer {
       };
       const isMoving = vis.smoothSpeed > 14;
       const stride = isMoving ? Math.sin(vis.stridePhase) : 0;
-      const bob = isMoving ? Math.abs(Math.cos(vis.stridePhase)) * 1.1 : Math.sin(nowSec * 3.5) * 0.3;
+      const bob = isMoving ? Math.abs(Math.cos(vis.stridePhase)) * 1.0 : Math.sin(nowSec * 3.5) * 0.25;
 
-      const px = Math.round(p.x);
-      const py = Math.round(p.y);
-
-      // 1. Tactical ground ring & soft neon floor aura (zero shadowBlur)
-      ctx.fillStyle = palette.glowRgba;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, radius + 3, 0, Math.PI * 2);
-      ctx.fill();
+      // 1. Tactical ground ring & soft aura
+      this.stampGlow(p.x, p.y, radius + 6, palette.ringColor, isLocal || isBoss ? 0.2 : 0.12);
 
       if (isLocal) {
-        // Rotating crisp self-identification bracket ring + short cyan sightline
         const rot = nowSec * 1.8;
-        ctx.strokeStyle = '#22d3ee';
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.78)';
         ctx.lineWidth = 1;
         for (let i = 0; i < 4; i++) {
           const a = rot + (i * Math.PI) / 2;
@@ -1306,13 +2342,13 @@ export class ArenaRenderer {
           ctx.arc(p.x, p.y, radius + 4, a - 0.32, a + 0.32);
           ctx.stroke();
         }
-        // Subtle laser aim sightline so local aim angle is effortless to read
+        // Subtle laser sightline
         const lx1 = p.x + Math.cos(p.aimAngle) * (radius + 6);
         const ly1 = p.y + Math.sin(p.aimAngle) * (radius + 6);
-        const lx2 = p.x + Math.cos(p.aimAngle) * (radius + 38);
-        const ly2 = p.y + Math.sin(p.aimAngle) * (radius + 38);
-        ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
-        ctx.lineWidth = 1;
+        const lx2 = p.x + Math.cos(p.aimAngle) * (radius + 42);
+        const ly2 = p.y + Math.sin(p.aimAngle) * (radius + 42);
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.26)';
+        ctx.lineWidth = 0.9;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
         ctx.moveTo(lx1, ly1);
@@ -1320,10 +2356,9 @@ export class ArenaRenderer {
         ctx.stroke();
         ctx.setLineDash([]);
       } else if (isBoss) {
-        // Boss dreadnought rotating threat aura
         const rot = nowSec * 2.4;
         ctx.strokeStyle = '#f43f5e';
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         for (let i = 0; i < 4; i++) {
           const a = rot + (i * Math.PI) / 2;
           ctx.beginPath();
@@ -1337,23 +2372,21 @@ export class ArenaRenderer {
         ctx.arc(p.x, p.y, radius + 2.5, Math.PI * 0.15, Math.PI * 0.85);
         ctx.stroke();
       } else {
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.55)';
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.5)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(p.x, p.y, radius + 2.5, -0.55, 0.55);
         ctx.stroke();
       }
 
-      // Speed boost aura
       if (p.speedBoostTimer > 0) {
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.arc(p.x, p.y, radius + 3.5, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Knockback wake lines & skid sparks when hit hard or blasted
       if (vis.knockTimer > 0 || vis.smoothSpeed > 185) {
         const speedMag = Math.hypot(p.vx, p.vy);
         const kx = speedMag > 30 ? p.vx / speedMag : vis.knockDirX;
@@ -1361,7 +2394,7 @@ export class ArenaRenderer {
         if (Math.hypot(kx, ky) > 0.1) {
           const perpX = -ky;
           const perpY = kx;
-          ctx.strokeStyle = vis.knockTimer > 0 ? 'rgba(251, 191, 36, 0.65)' : 'rgba(148, 163, 184, 0.5)';
+          ctx.strokeStyle = vis.knockTimer > 0 ? 'rgba(251, 191, 36, 0.65)' : 'rgba(148, 163, 184, 0.45)';
           ctx.lineWidth = 1;
           for (let s = -1; s <= 1; s += 2) {
             const sx = p.x - kx * (radius + 2) + perpX * s * 4;
@@ -1374,16 +2407,16 @@ export class ArenaRenderer {
         }
       }
 
-      // Ground drop shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      // Grounded directional contact shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
       ctx.beginPath();
-      ctx.ellipse(p.x, p.y + radius * 0.65, radius * 0.9, radius * 0.45, 0, 0, Math.PI * 2);
+      ctx.ellipse(p.x + 1.5, p.y + radius * 0.55, radius * 0.95, radius * 0.55, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Articulated animated character sprite rotated toward aimAngle
+      // 2. Articulated tactical character sprite
       this.drawCharacterSprite(p, radius, palette, stride, bob, nowSec, vis);
 
-      // 3. Shield bubble outline & impact flash ripple
+      // 3. Energy shield dome with fresnel rim
       if (p.shield > 0) {
         const isOver = p.shield > p.maxShield;
         const ripple = vis.shieldFlash > 0;
@@ -1391,9 +2424,9 @@ export class ArenaRenderer {
           ? 'rgba(125, 211, 252, 0.24)'
           : isOver
           ? 'rgba(253, 224, 71, 0.08)'
-          : 'rgba(56, 189, 248, 0.08)';
+          : 'rgba(56, 189, 248, 0.07)';
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius + 2, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, radius + 2.2, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.strokeStyle = ripple
@@ -1403,9 +2436,9 @@ export class ArenaRenderer {
           : p.spawnShieldTimer > 0 && Math.floor(nowSec * 12) % 2 === 0
           ? '#ffffff'
           : 'rgba(56, 189, 248, 0.72)';
-        ctx.lineWidth = ripple || isOver ? 1.5 : 1;
+        ctx.lineWidth = ripple || isOver ? 1.4 : 0.9;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius + (ripple ? 3 : 2), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, radius + (ripple ? 3.2 : 2.2), 0, Math.PI * 2);
         ctx.stroke();
       }
 
@@ -1414,13 +2447,13 @@ export class ArenaRenderer {
       if (carriedFlag) {
         const fc = carriedFlag.team === 1 ? '#22d3ee' : '#f43f5e';
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(px - 1, py - radius - 11, 2, 10);
+        ctx.fillRect(p.x - 1, p.y - radius - 12, 1.8, 11);
         ctx.fillStyle = fc;
-        ctx.fillRect(px + 1, py - radius - 11, 7, 5);
+        ctx.fillRect(p.x + 0.8, p.y - radius - 12, 8, 5);
       }
 
-      // 5. Overhead identifiers, role markers & vitals
-      this.drawPlayerOverhead(p, px, py, radius, palette, isLocal, isBoss, isTank, isChaser, nowSec);
+      // 5. Overhead identifiers & crisp vitals
+      this.drawPlayerOverhead(p, p.x, p.y, radius, palette, isLocal, isBoss, isTank, isChaser, nowSec);
     }
   }
 
@@ -1444,69 +2477,104 @@ export class ArenaRenderer {
     ctx.save();
     ctx.translate(
       p.x + kickOffsetX - Math.cos(p.aimAngle) * bodyRecoil,
-      p.y - bob * 0.5 + kickOffsetY - Math.sin(p.aimAngle) * bodyRecoil
+      p.y - bob * 0.45 + kickOffsetY - Math.sin(p.aimAngle) * bodyRecoil
     );
     ctx.rotate(p.aimAngle);
 
-    // Subtle directional aim chevron just ahead of character so every player's aim is instant to read
+    // Tactical aim indicator chevron ahead of unit
     ctx.fillStyle = flash ? '#ffffff' : palette.secondary;
     const tipDist = radius + 8;
     ctx.beginPath();
     ctx.moveTo(tipDist + 3, 0);
-    ctx.lineTo(tipDist - 1, -2.2);
-    ctx.lineTo(tipDist - 1, 2.2);
+    ctx.lineTo(tipDist - 1, -2);
+    ctx.lineTo(tipDist - 1, 2);
     ctx.closePath();
     ctx.fill();
 
     ctx.scale(scale, scale);
 
-    // Animated Left / Right Boots (offset forward/back along X by stride)
-    const leftFootX = stride * 3.4;
-    const rightFootX = -stride * 3.4;
-    ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
-    ctx.fillRect(Math.round(leftFootX - 3), -6, 5, 3);
-    ctx.fillRect(Math.round(rightFootX - 3), 3, 5, 3);
+    // Articulated boots with armored knee caps
+    const leftFootX = stride * 3.5;
+    const rightFootX = -stride * 3.5;
+    ctx.fillStyle = flash ? '#ffffff' : '#0b101b';
+    ctx.beginPath();
+    ctx.roundRect(leftFootX - 3, -6.5, 5.5, 3, 1.2);
+    ctx.roundRect(rightFootX - 3, 3.5, 5.5, 3, 1.2);
+    ctx.fill();
     ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-    ctx.fillRect(Math.round(leftFootX), -6, 2, 3);
-    ctx.fillRect(Math.round(rightFootX), 3, 2, 3);
+    ctx.beginPath();
+    ctx.roundRect(leftFootX - 0.5, -6.2, 2.5, 2.4, 0.8);
+    ctx.roundRect(rightFootX - 0.5, 3.8, 2.5, 2.4, 0.8);
+    ctx.fill();
 
-    // Rear Backpack / Thruster Unit
+    // Molded backpack / power pack with glowing vent slits
     ctx.fillStyle = flash ? '#ffffff' : palette.dark;
-    ctx.fillRect(-8, -5, 4, 10);
+    ctx.beginPath();
+    ctx.roundRect(-8.5, -5.2, 4.5, 10.4, 1.5);
+    ctx.fill();
+    ctx.strokeStyle = flash ? '#ffffff' : '#070a10';
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
     ctx.fillStyle = flash ? '#ffffff' : p.speedBoostTimer > 0 ? '#fde047' : palette.secondary;
-    ctx.fillRect(-9, -4, 1.5, 2.5);
-    ctx.fillRect(-9, 1.5, 1.5, 2.5);
+    ctx.fillRect(-9.2, -3.8, 1.6, 2.4);
+    ctx.fillRect(-9.2, 1.4, 1.6, 2.4);
 
     if (palette.roleKind === 'chaser') {
-      // Stalker: sleek spiked torso + twin glowing orange plasma mantis blades
+      // Cyber-stalker: sleek angular chassis + curved twin plasma mantis blades
       ctx.fillStyle = flash ? '#ffffff' : palette.dark;
-      ctx.fillRect(-5, -5, 9, 10);
+      ctx.beginPath();
+      ctx.roundRect(-5.5, -5.5, 10, 11, 3);
+      ctx.fill();
       ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-      ctx.fillRect(-4, -4, 7, 8);
-      // Swept dorsal spikes
-      ctx.fillStyle = flash ? '#ffffff' : palette.secondary;
-      ctx.fillRect(-7, -6, 4, 2);
-      ctx.fillRect(-7, 4, 4, 2);
+      ctx.beginPath();
+      ctx.roundRect(-4.5, -4.5, 8, 9, 2.5);
+      ctx.fill();
 
-      // Twin mantis blades animated with stride
+      // Dorsal fins
+      ctx.fillStyle = flash ? '#ffffff' : palette.secondary;
+      ctx.beginPath();
+      ctx.moveTo(-7, -6.5);
+      ctx.lineTo(-2, -5);
+      ctx.lineTo(-6, -3.5);
+      ctx.closePath();
+      ctx.moveTo(-7, 6.5);
+      ctx.lineTo(-2, 5);
+      ctx.lineTo(-6, 3.5);
+      ctx.closePath();
+      ctx.fill();
+
+      // Twin articulated plasma blades
       const slash = Math.abs(stride) * 2.2;
       ctx.fillStyle = flash ? '#ffffff' : '#fdba74';
-      ctx.fillRect(2, -7, Math.round(9 + slash), 2);
-      ctx.fillRect(2, 5, Math.round(9 + slash), 2);
-      ctx.fillStyle = flash ? '#ffffff' : '#fef08a';
-      ctx.fillRect(Math.round(8 + slash), -7, 4, 1.5);
-      ctx.fillRect(Math.round(8 + slash), 5.5, 4, 1.5);
+      ctx.beginPath();
+      ctx.moveTo(1.5, -7);
+      ctx.lineTo(11 + slash, -5.5);
+      ctx.lineTo(9 + slash, -4.2);
+      ctx.lineTo(1.5, -5);
+      ctx.closePath();
+      ctx.moveTo(1.5, 7);
+      ctx.lineTo(11 + slash, 5.5);
+      ctx.lineTo(9 + slash, 4.2);
+      ctx.lineTo(1.5, 5);
+      ctx.closePath();
+      ctx.fill();
     } else if (palette.roleKind === 'boss') {
-      // Overlord Dreadnought: wide armored hull, twin plasma shoulder pods & reactor core
+      // Overlord Dreadnought Mech: contoured armored hull, shoulder cannon pods & reactor core
       ctx.fillStyle = flash ? '#ffffff' : palette.dark;
-      ctx.fillRect(-6, -10, 12, 20);
+      ctx.beginPath();
+      ctx.roundRect(-6.5, -10.5, 13, 21, 3.5);
+      ctx.fill();
       ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-      ctx.fillRect(-5, -9, 10, 18);
+      ctx.beginPath();
+      ctx.roundRect(-5.2, -9.2, 10.4, 18.4, 3);
+      ctx.fill();
 
-      // Twin armored shoulder weapon pods
+      // Armored shoulder weapon pods
       ctx.fillStyle = flash ? '#ffffff' : '#1e293b';
-      ctx.fillRect(-3, -11, 9, 4);
-      ctx.fillRect(-3, 7, 9, 4);
+      ctx.beginPath();
+      ctx.roundRect(-3.5, -11.5, 9.5, 4.2, 1.5);
+      ctx.roundRect(-3.5, 7.3, 9.5, 4.2, 1.5);
+      ctx.fill();
       const podColor =
         p.bossPhase === 'barrage_windup'
           ? '#c084fc'
@@ -1514,72 +2582,123 @@ export class ArenaRenderer {
           ? '#fde047'
           : palette.secondary;
       ctx.fillStyle = flash ? '#ffffff' : podColor;
-      ctx.fillRect(4, -10, 3, 2);
-      ctx.fillRect(4, 8, 3, 2);
+      ctx.fillRect(4.5, -10.4, 2.8, 2);
+      ctx.fillRect(4.5, 8.4, 2.8, 2);
 
-      // Pulsing chest/reactor core
+      // Glowing reactor core
       const corePulse = Math.floor(nowSec * 10) % 2 === 0;
       ctx.fillStyle = flash ? '#ffffff' : corePulse ? '#fde047' : '#f43f5e';
-      ctx.fillRect(-4, -2, 3, 4);
+      ctx.beginPath();
+      ctx.arc(-2.5, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
 
       this.drawWeaponInHands(p, palette, flash, stride, vis.recoilKick);
     } else if (palette.roleKind === 'tank') {
-      // Ironclad Juggernaut: heavy shoulder shields + hazard stripes
+      // Heavy Juggernaut: layered blast shield pauldrons + caution markings
       ctx.fillStyle = flash ? '#ffffff' : palette.dark;
-      ctx.fillRect(-5, -9, 10, 18);
+      ctx.beginPath();
+      ctx.roundRect(-5.5, -9, 11, 18, 3.5);
+      ctx.fill();
       ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-      ctx.fillRect(-4, -8, 8, 16);
-      // Heavy pauldrons with caution stripes
+      ctx.beginPath();
+      ctx.roundRect(-4.5, -8, 9, 16, 3);
+      ctx.fill();
+
       ctx.fillStyle = flash ? '#ffffff' : palette.secondary;
-      ctx.fillRect(-3, -9, 6, 3);
-      ctx.fillRect(-3, 6, 6, 3);
+      ctx.beginPath();
+      ctx.roundRect(-3.2, -9.5, 6.5, 3.2, 1.5);
+      ctx.roundRect(-3.2, 6.3, 6.5, 3.2, 1.5);
+      ctx.fill();
+
       ctx.fillStyle = flash ? '#ffffff' : '#fde047';
-      ctx.fillRect(-1, -9, 2, 2);
-      ctx.fillRect(-1, 7, 2, 2);
+      ctx.fillRect(-1.2, -9, 2.4, 1.8);
+      ctx.fillRect(-1.2, 7.2, 2.4, 1.8);
 
       this.drawWeaponInHands(p, palette, flash, stride, vis.recoilKick);
     } else {
-      // Tactical Spartan/Raider Trooper: armored chest + swaying pauldrons + articulated arms
+      // Tactical Operator: contoured composite armor torso + swaying armored pauldrons
       const shoulderSwing = stride * 0.7;
       ctx.fillStyle = flash ? '#ffffff' : palette.dark;
-      ctx.fillRect(-5, -7, 10, 14);
+      ctx.beginPath();
+      ctx.roundRect(-5.2, -7.2, 10.4, 14.4, 3.5);
+      ctx.fill();
+
       ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-      ctx.fillRect(-4, -6, 8, 12);
+      ctx.beginPath();
+      ctx.roundRect(-4.2, -6.2, 8.4, 12.4, 3);
+      ctx.fill();
 
-      // Shoulder pauldrons
+      // Contoured shoulder pauldrons with subtle rim specular
       ctx.fillStyle = flash ? '#ffffff' : palette.secondary;
-      ctx.fillRect(Math.round(-2 + shoulderSwing), -8, 5, 3);
-      ctx.fillRect(Math.round(-2 - shoulderSwing), 5, 5, 3);
+      ctx.beginPath();
+      ctx.roundRect(-2 + shoulderSwing, -8.3, 5.5, 3.2, 1.5);
+      ctx.roundRect(-2 - shoulderSwing, 5.1, 5.5, 3.2, 1.5);
+      ctx.fill();
 
-      // Subtle chest plate seam & armor highlight
+      // Chest plate specular ridge
       ctx.fillStyle = flash ? '#ffffff' : palette.highlight;
-      ctx.fillRect(-3, -4, 2, 8);
+      ctx.globalAlpha = flash ? 1 : 0.65;
+      ctx.beginPath();
+      ctx.roundRect(-3.2, -4, 2, 8, 1);
+      ctx.fill();
+      ctx.globalAlpha = 1;
 
-      // Ally shoulder emblem / Shooter tactical antenna
       if (palette.roleKind === 'ally') {
         ctx.fillStyle = flash ? '#ffffff' : '#34d399';
-        ctx.fillRect(-1, -7, 2, 2);
+        ctx.beginPath();
+        ctx.arc(-1, -6.5, 1.2, 0, Math.PI * 2);
+        ctx.fill();
       }
 
       this.drawWeaponInHands(p, palette, flash, stride, vis.recoilKick);
     }
 
-    // Helmet & Glowing Forward Visor (drawn on top of torso/arms)
-    ctx.fillStyle = flash ? '#ffffff' : palette.dark;
-    ctx.fillRect(-3.5, -4.5, 8.5, 9);
+    // Contoured Combat Helmet + Curved Reflective Visor
+    ctx.fillStyle = flash ? '#ffffff' : '#090d14';
+    ctx.beginPath();
+    ctx.ellipse(0.6, 0, 4.9, 4.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-    ctx.fillRect(-2.5, -3.5, 6.5, 7);
-    // Helmet crest stripe (points forward toward aim)
+    ctx.beginPath();
+    ctx.ellipse(0.4, 0, 4.1, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Specular ridge along helmet crown
     ctx.fillStyle = flash ? '#ffffff' : palette.highlight;
-    ctx.fillRect(-2.5, -1, 5, 2);
-    // Glowing tactical visor slit facing +X
+    ctx.beginPath();
+    ctx.roundRect(-2.4, -1, 4.8, 2, 1);
+    ctx.fill();
+
+    // Curved reflective visor facing +X
     ctx.fillStyle = flash ? '#ffffff' : palette.visor;
-    ctx.fillRect(2.5, -3, 3, 6);
-    if (!flash && palette.roleKind === 'boss') {
-      // Boss armored horns
-      ctx.fillStyle = '#fda4af';
-      ctx.fillRect(0, -6, 4, 2);
-      ctx.fillRect(0, 4, 4, 2);
+    ctx.beginPath();
+    ctx.arc(1.2, 0, 3.4, -0.82, 0.82);
+    ctx.lineTo(2.2, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    if (!flash) {
+      // Glossy reflection glint across visor
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.arc(1.2, 0, 3.0, -0.65, -0.08);
+      ctx.stroke();
+
+      if (palette.roleKind === 'boss') {
+        ctx.fillStyle = '#fda4af';
+        ctx.beginPath();
+        ctx.moveTo(0, -4.5);
+        ctx.lineTo(5, -6.5);
+        ctx.lineTo(3, -3.5);
+        ctx.closePath();
+        ctx.moveTo(0, 4.5);
+        ctx.lineTo(5, 6.5);
+        ctx.lineTo(3, 3.5);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
 
     ctx.restore();
@@ -1597,7 +2716,6 @@ export class ArenaRenderer {
     const wColor = WEAPONS[weaponId].color;
 
     ctx.save();
-    // Tilt weapon inward slightly during reload animation, or kick backward on firing
     if (p.reloadTimer > 0) {
       ctx.translate(1, 2);
       ctx.rotate(0.42);
@@ -1608,46 +2726,75 @@ export class ArenaRenderer {
       }
     }
 
-    // Articulated arms reaching forward into grip
+    // Articulated armored forearms & tactical gauntlets
     ctx.fillStyle = flash ? '#ffffff' : palette.primary;
-    ctx.fillRect(1, 3, 6, 2.5); // Right trigger arm
-    ctx.fillRect(2, -4, 6, 2); // Left support arm
+    ctx.beginPath();
+    ctx.roundRect(1, 2.8, 6.2, 2.4, 1);
+    ctx.roundRect(1.8, -4.2, 6.4, 2.1, 1);
+    ctx.fill();
     ctx.fillStyle = flash ? '#ffffff' : palette.highlight;
-    ctx.fillRect(6, 1, 2.5, 3); // Trigger gauntlet
-    ctx.fillRect(7, -2.5, 2.5, 2.5); // Foregrip gauntlet
+    ctx.beginPath();
+    ctx.roundRect(5.8, 0.8, 2.6, 2.8, 0.8);
+    ctx.roundRect(6.8, -2.6, 2.6, 2.4, 0.8);
+    ctx.fill();
 
-    // Weapon silhouette by WeaponId
-    ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
+    // Detailed weapon chassis + optic + barrel silhouettes
     if (weaponId === 'pistol') {
-      ctx.fillRect(6, -1.5, 6.5, 3);
-      ctx.fillStyle = flash ? '#ffffff' : wColor;
-      ctx.fillRect(8, -1, 4.5, 1.5);
-    } else if (weaponId === 'shotgun') {
-      ctx.fillRect(3, -2, 10, 4);
+      ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
+      ctx.fillRect(6, -1.5, 6.8, 3);
       ctx.fillStyle = flash ? '#ffffff' : '#475569';
-      ctx.fillRect(7, -1.5, 6, 3);
+      ctx.fillRect(6.5, -1.2, 5.5, 2.1);
       ctx.fillStyle = flash ? '#ffffff' : wColor;
-      ctx.fillRect(6, -0.8, 5, 1.6);
+      ctx.fillRect(9.5, -0.7, 3, 1.2);
+    } else if (weaponId === 'shotgun') {
+      // Stock + wide receiver + twin barrel + pump forend
+      ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
+      ctx.fillRect(2.5, -2, 11.5, 4);
+      ctx.fillStyle = flash ? '#ffffff' : '#475569';
+      ctx.fillRect(7.5, -1.7, 6.5, 1.4);
+      ctx.fillRect(7.5, 0.3, 6.5, 1.4);
+      ctx.fillStyle = flash ? '#ffffff' : wColor;
+      ctx.fillRect(6.5, -1.1, 4.5, 2.2);
     } else if (weaponId === 'plasma_launcher') {
-      ctx.fillRect(3, -3, 9.5, 6);
+      // Heavy containment cowling + twin glowing plasma rails + bright core
+      ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
+      ctx.beginPath();
+      ctx.roundRect(2.5, -3.1, 10.5, 6.2, 1.2);
+      ctx.fill();
+      ctx.fillStyle = flash ? '#ffffff' : '#334155';
+      ctx.fillRect(4, -2.6, 5, 5.2);
       ctx.fillStyle = flash ? '#ffffff' : wColor;
-      ctx.fillRect(8, -2.5, 5, 1.5);
-      ctx.fillRect(8, 1, 5, 1.5);
+      ctx.fillRect(8.5, -2.4, 5, 1.4);
+      ctx.fillRect(8.5, 1, 5, 1.4);
       ctx.fillStyle = flash ? '#ffffff' : '#f5d0fe';
-      ctx.fillRect(9, -1, 3, 2);
+      ctx.fillRect(9.2, -0.9, 3.4, 1.8);
     } else if (weaponId === 'sniper') {
-      ctx.fillRect(2, -1.8, 15, 3.6);
+      // Precision railgun barrel + heavy receiver + magnified optic with lens glint
+      ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
+      ctx.fillRect(2, -1.6, 16, 3.2);
       ctx.fillStyle = flash ? '#ffffff' : '#334155';
-      ctx.fillRect(3, -2.2, 6, 4.4);
+      ctx.fillRect(3, -2.2, 6.5, 4.4);
       ctx.fillStyle = flash ? '#ffffff' : wColor;
-      ctx.fillRect(9, -0.8, 8, 1.6);
+      ctx.fillRect(9.5, -0.7, 8.5, 1.4);
+      // Scope housing + cyan optic glint
+      ctx.fillStyle = flash ? '#ffffff' : '#1e293b';
+      ctx.fillRect(5, -2.9, 4.5, 1.6);
+      if (!flash) {
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillRect(9, -2.7, 1, 1.2);
+      }
     } else {
-      // assault_rifle
-      ctx.fillRect(3, -1.8, 11, 3.6);
+      // Tactical Carbine / Pulse Rifle: receiver, red-dot housing, rail & suppressor muzzle
+      ctx.fillStyle = flash ? '#ffffff' : '#0f172a';
+      ctx.fillRect(2.8, -1.7, 11.8, 3.4);
       ctx.fillStyle = flash ? '#ffffff' : '#334155';
-      ctx.fillRect(4, -2, 6, 4);
+      ctx.fillRect(4, -2, 6.2, 4);
       ctx.fillStyle = flash ? '#ffffff' : wColor;
-      ctx.fillRect(7, -0.7, 7, 1.4);
+      ctx.fillRect(7.5, -0.6, 7.2, 1.2);
+      if (!flash) {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(6.2, -1.2, 1.5, 0.8);
+      }
     }
 
     ctx.restore();
@@ -1671,13 +2818,12 @@ export class ArenaRenderer {
       if (p.reloadTimer > 0) {
         const cfg = WEAPONS[p.weapons[p.activeSlot].id];
         const frac = 1 - p.reloadTimer / cfg.reloadTime;
-        ctx.fillStyle = '#090d14';
+        ctx.fillStyle = 'rgba(9, 13, 20, 0.9)';
         ctx.fillRect(px - 11, py - radius - 10, 22, 4);
         ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(px - 10, py - radius - 9, Math.round(frac * 20), 2);
+        ctx.fillRect(px - 10, py - radius - 9, frac * 20, 2);
       } else {
-        // Subtle bobbing cyan marker above local player for instant tracking
-        const arrowY = py - radius - 9 + Math.round(Math.sin(nowSec * 6) * 1);
+        const arrowY = py - radius - 9 + Math.sin(nowSec * 6) * 0.9;
         ctx.fillStyle = '#090d14';
         ctx.beginPath();
         ctx.moveTo(px, arrowY + 4);
@@ -1700,12 +2846,11 @@ export class ArenaRenderer {
     const barX = px - barW / 2;
     const barY = py - radius - 8;
 
-    // Nameplate with subtle dark backing for contrast
     const label = isBoss ? `★ ${p.name}` : p.name;
     ctx.font = isBoss ? 'bold 7px monospace' : '7px monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#06090f';
-    ctx.fillText(label, px + 1, barY - 2);
+    ctx.fillText(label, px + 0.8, barY - 2.2);
     ctx.fillStyle =
       palette.roleKind === 'ally'
         ? '#a7f3d0'
@@ -1718,26 +2863,20 @@ export class ArenaRenderer {
         : '#fecdd3';
     ctx.fillText(label, px, barY - 3);
 
-    // Role / Team pip beside bar (emerald '+' for allies, red/gold dot for enemies/boss)
     if (palette.roleKind === 'ally') {
       ctx.fillStyle = '#34d399';
       ctx.fillRect(barX - 5, barY + 1, 3, 1);
       ctx.fillRect(barX - 4, barY, 1, 3);
     }
 
-    ctx.fillStyle = '#090d14';
+    ctx.fillStyle = 'rgba(9, 13, 20, 0.9)';
     ctx.fillRect(barX - 1, barY - 1, barW + 2, 5);
 
     ctx.fillStyle = '#f43f5e';
-    ctx.fillRect(barX, barY + 2, Math.round((p.hp / p.maxHp) * barW), 2);
+    ctx.fillRect(barX, barY + 2, (p.hp / p.maxHp) * barW, 2);
     if (p.maxShield > 0) {
       ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(
-        barX,
-        barY,
-        Math.round((Math.min(p.shield, p.maxShield) / p.maxShield) * barW),
-        2
-      );
+      ctx.fillRect(barX, barY, (Math.min(p.shield, p.maxShield) / p.maxShield) * barW, 2);
     }
   }
 
@@ -1749,9 +2888,8 @@ export class ArenaRenderer {
       const ny = pr.vy / spd;
 
       if (pr.weaponId === 'plasma_launcher') {
-        // Animated pulsing violet plasma orb with orbiting energy sparks
-        const pulse = 4.2 + Math.sin(nowSec * 28 + pr.id) * 0.8;
-        ctx.fillStyle = 'rgba(167, 139, 250, 0.32)';
+        const pulse = 4.0 + Math.sin(nowSec * 28 + pr.id) * 0.7;
+        ctx.fillStyle = 'rgba(167, 139, 250, 0.35)';
         ctx.beginPath();
         ctx.arc(pr.x, pr.y, pulse + 2.5, 0, Math.PI * 2);
         ctx.fill();
@@ -1763,15 +2901,18 @@ export class ArenaRenderer {
 
         const orbitA = nowSec * 18 + pr.id;
         ctx.fillStyle = '#f5d0fe';
-        ctx.fillRect(Math.round(pr.x + Math.cos(orbitA) * 4 - 1), Math.round(pr.y + Math.sin(orbitA) * 4 - 1), 2, 2);
+        ctx.beginPath();
+        ctx.arc(pr.x + Math.cos(orbitA) * 4, pr.y + Math.sin(orbitA) * 4, 1.2, 0, Math.PI * 2);
+        ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(pr.x - 1.5), Math.round(pr.y - 1.5), 3, 3);
+        ctx.beginPath();
+        ctx.arc(pr.x, pr.y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
       } else if (pr.weaponId === 'sniper') {
-        // High-contrast emerald railgun beam streak with white laser core
-        const len = 30;
+        const len = 34;
         const tx = pr.x - nx * len;
         const ty = pr.y - ny * len;
-        ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.42)';
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(tx, ty);
@@ -1786,36 +2927,38 @@ export class ArenaRenderer {
         ctx.stroke();
 
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.1;
         ctx.beginPath();
-        ctx.moveTo(pr.x - nx * 12, pr.y - ny * 12);
+        ctx.moveTo(pr.x - nx * 14, pr.y - ny * 14);
         ctx.lineTo(pr.x, pr.y);
         ctx.stroke();
       } else if (pr.weaponId === 'shotgun') {
-        // Fiery hot buckshot pellet with short amber streak
-        const len = 7;
-        ctx.strokeStyle = '#fb923c';
+        const len = 8.5;
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.72)';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(pr.x - nx * len, pr.y - ny * len);
         ctx.lineTo(pr.x, pr.y);
         ctx.stroke();
         ctx.fillStyle = '#fef08a';
-        ctx.fillRect(Math.round(pr.x - 1), Math.round(pr.y - 1), 2, 2);
+        ctx.beginPath();
+        ctx.arc(pr.x, pr.y, 1.2, 0, Math.PI * 2);
+        ctx.fill();
       } else if (pr.weaponId === 'pistol') {
-        // Crisp golden tactical tracer
-        const len = 12;
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1.8;
+        const len = 14;
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(pr.x - nx * len, pr.y - ny * len);
         ctx.lineTo(pr.x, pr.y);
         ctx.stroke();
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(pr.x - 1), Math.round(pr.y - 1), 2, 2);
+        ctx.beginPath();
+        ctx.arc(pr.x, pr.y, 1.2, 0, Math.PI * 2);
+        ctx.fill();
       } else {
-        // VX-7 Pulse Rifle cyan plasma bolt
-        const len = 10;
+        // Tapered ionized tracer round
+        const len = 13;
         const tx = pr.x - nx * len;
         const ty = pr.y - ny * len;
         ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
@@ -1828,11 +2971,14 @@ export class ArenaRenderer {
         ctx.strokeStyle = pr.color;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(tx, ty);
+        ctx.moveTo(tx + nx * 2, ty + ny * 2);
         ctx.lineTo(pr.x, pr.y);
         ctx.stroke();
+
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(pr.x - 1), Math.round(pr.y - 1), 2, 2);
+        ctx.beginPath();
+        ctx.arc(pr.x, pr.y, 1.2, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }
@@ -1841,17 +2987,62 @@ export class ArenaRenderer {
     const ctx = this.ctx;
     for (const g of snapshot.grenades) {
       const blink = Math.floor(nowSec * (g.fuse < 0.45 ? 18 : 8)) % 2 === 0;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(g.x + 1, g.y + 3, 4.2, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.fillStyle = '#1e293b';
       ctx.beginPath();
       ctx.arc(g.x, g.y, 4, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
       ctx.fillStyle = blink ? '#f43f5e' : '#fbbf24';
-      ctx.fillRect(Math.round(g.x - 1), Math.round(g.y - 1), 2, 2);
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, 1.4, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
   private drawEffects(): void {
     const ctx = this.ctx;
+
+    // Brackeys LineRenderer-style railgun / instant beam tracers from FirePoint to hitPoint
+    for (const b of this.beamTracers) {
+      const t = Math.max(0, b.life / Math.max(0.01, b.maxLife));
+      ctx.save();
+      ctx.globalAlpha = t * 0.45;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = b.width * (1.8 + t * 0.8);
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+
+      ctx.globalAlpha = Math.min(1, t * 1.25);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(0.7, b.width * 0.55 * t);
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Gunsmoke & explosion smoke puffs underneath crisp flashes
+    for (const sm of this.smokePuffs) {
+      const t = Math.max(0, sm.life / sm.maxLife);
+      ctx.globalAlpha = t * sm.maxAlpha;
+      ctx.fillStyle = sm.color;
+      ctx.beginPath();
+      ctx.arc(sm.x, sm.y, sm.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
     for (const mf of this.muzzleFlashes) {
       const t = Math.max(0, mf.life / Math.max(0.01, mf.maxLife));
       ctx.save();
@@ -1860,26 +3051,30 @@ export class ArenaRenderer {
       ctx.globalAlpha = Math.min(1, t * 1.4);
 
       if (mf.weaponId === 'shotgun') {
-        // Wide triple-cone fiery blast
         ctx.fillStyle = mf.color;
         ctx.beginPath();
         ctx.moveTo(0, 0);
-        ctx.lineTo(11 * t + 3, -6);
-        ctx.lineTo(9 * t + 3, 0);
-        ctx.lineTo(11 * t + 3, 6);
+        ctx.lineTo(12 * t + 3, -6.5);
+        ctx.lineTo(9.5 * t + 3, 0);
+        ctx.lineTo(12 * t + 3, 6.5);
         ctx.closePath();
         ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, -2, 5, 4);
+        ctx.beginPath();
+        ctx.ellipse(2.5, 0, 3.5, 2, 0, 0, Math.PI * 2);
+        ctx.fill();
       } else if (mf.weaponId === 'sniper') {
-        // Elongated emerald railgun discharge + perpendicular ring
         ctx.fillStyle = mf.color;
-        ctx.fillRect(0, -1.5, 16, 3);
-        ctx.fillRect(3, -5, 2, 10);
+        ctx.beginPath();
+        ctx.moveTo(0, -2);
+        ctx.lineTo(17, 0);
+        ctx.lineTo(0, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillRect(2.5, -5.5, 1.8, 11);
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, -1, 10, 2);
+        ctx.fillRect(0, -0.9, 10, 1.8);
       } else if (mf.weaponId === 'plasma_launcher') {
-        // Violet plasma discharge flare ring
         ctx.fillStyle = mf.color;
         ctx.beginPath();
         ctx.arc(3, 0, 5.5, 0, Math.PI * 2);
@@ -1889,19 +3084,32 @@ export class ArenaRenderer {
         ctx.arc(2, 0, 3, 0, Math.PI * 2);
         ctx.fill();
       } else if (mf.weaponId === 'pistol') {
-        // Tight golden star flash
         ctx.fillStyle = mf.color;
-        ctx.fillRect(0, -1.5, 7, 3);
-        ctx.fillRect(1, -4, 2, 8);
+        ctx.beginPath();
+        ctx.moveTo(0, -1.8);
+        ctx.lineTo(8, 0);
+        ctx.lineTo(0, 1.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillRect(1, -4, 1.5, 8);
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, -1.5, 4, 3);
+        ctx.beginPath();
+        ctx.arc(1.5, 0, 1.8, 0, Math.PI * 2);
+        ctx.fill();
       } else {
-        // Pulse rifle twin-prong flash
         ctx.fillStyle = mf.color;
-        ctx.fillRect(1, -3, 7, 2);
-        ctx.fillRect(1, 1, 7, 2);
+        ctx.beginPath();
+        ctx.moveTo(0, -2.5);
+        ctx.lineTo(9, -1);
+        ctx.lineTo(5, 0);
+        ctx.lineTo(9, 1);
+        ctx.lineTo(0, 2.5);
+        ctx.closePath();
+        ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, -1.5, 5, 3);
+        ctx.beginPath();
+        ctx.ellipse(2, 0, 3, 1.4, 0, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.restore();
     }
@@ -1909,7 +3117,7 @@ export class ArenaRenderer {
 
     for (const db of this.deathBursts) {
       const t = Math.max(0, db.life / Math.max(0.01, db.maxLife));
-      const r = (db.isBoss ? 18 : 11) * (1 - t * 0.4);
+      const r = (db.isBoss ? 19 : 11.5) * (1 - t * 0.4);
       ctx.globalAlpha = t;
       ctx.fillStyle = db.color;
       ctx.beginPath();
@@ -1924,7 +3132,7 @@ export class ArenaRenderer {
 
     for (const arc of this.meleeArcs) {
       ctx.strokeStyle = arc.hit ? '#fbbf24' : '#e2e8f0';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.arc(arc.x, arc.y, 16, arc.angle - 0.85, arc.angle + 0.85);
       ctx.stroke();
@@ -1933,7 +3141,7 @@ export class ArenaRenderer {
     for (const sw of this.shockwaves) {
       ctx.strokeStyle = sw.color;
       ctx.globalAlpha = Math.max(0, sw.life / sw.maxLife);
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
       ctx.stroke();
@@ -1942,8 +3150,19 @@ export class ArenaRenderer {
 
     for (const p of this.particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+      if (p.streak) {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(0.8, p.size * 0.8);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.032, p.y - p.vy * 0.032);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
 
@@ -1952,14 +3171,13 @@ export class ArenaRenderer {
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
       ctx.globalAlpha = ft.important ? alpha : alpha * 0.65;
       ctx.font = ft.important ? 'bold 9px monospace' : 'bold 7px monospace';
-      const tx = Math.round(ft.x);
-      const ty = Math.round(ft.y);
-      // Crisp 1px pixel dark outline for high contrast over floor/walls
+      const tx = ft.x;
+      const ty = ft.y;
       ctx.fillStyle = '#06090f';
-      ctx.fillText(ft.text, tx - 1, ty);
-      ctx.fillText(ft.text, tx + 1, ty);
-      ctx.fillText(ft.text, tx, ty - 1);
-      ctx.fillText(ft.text, tx, ty + 1);
+      ctx.fillText(ft.text, tx - 0.8, ty);
+      ctx.fillText(ft.text, tx + 0.8, ty);
+      ctx.fillText(ft.text, tx, ty - 0.8);
+      ctx.fillText(ft.text, tx, ty + 0.8);
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, tx, ty);
     }
@@ -1980,9 +3198,9 @@ export class ArenaRenderer {
     const sx = mw / map.width;
     const sy = mh / map.height;
 
-    ctx.fillStyle = 'rgba(9, 13, 20, 0.78)';
+    ctx.fillStyle = 'rgba(7, 11, 18, 0.84)';
     ctx.fillRect(mx, my, mw, mh);
-    ctx.strokeStyle = '#334155';
+    ctx.strokeStyle = 'rgba(71, 85, 105, 0.85)';
     ctx.lineWidth = 1;
     ctx.strokeRect(mx + 0.5, my + 0.5, mw - 1, mh - 1);
 
@@ -1996,13 +3214,11 @@ export class ArenaRenderer {
       );
     }
 
-    // Flags
     for (const fl of snapshot.flags) {
       ctx.fillStyle = fl.team === 1 ? '#22d3ee' : '#f43f5e';
       ctx.fillRect(mx + Math.round(fl.x * sx) - 1, my + Math.round(fl.y * sy) - 1, 3, 3);
     }
 
-    // Interactive hazards & active barrels
     ctx.fillStyle = '#fbbf24';
     for (const h of snapshot.hazards) {
       ctx.fillRect(mx + Math.floor(h.x * sx), my + Math.floor(h.y * sy), 2, 2);
@@ -2010,7 +3226,7 @@ export class ArenaRenderer {
     ctx.fillStyle = '#fb923c';
     for (const b of snapshot.barrels) {
       if (!b.active) continue;
-      ctx.fillRect(mx + Math.round(b.x * sx), my + Math.round(b.y * sy), 1, 1);
+      ctx.fillRect(mx + Math.round(b.x * sx), my + Math.round(b.y * sy), 1.5, 1.5);
     }
 
     const localPlayer = players.find((p) => p.id === localPlayerId);
@@ -2032,22 +3248,27 @@ export class ArenaRenderer {
   private drawCrosshair(cx: number, cy: number, local: PlayerState): void {
     const ctx = this.ctx;
     const w = WEAPONS[local.weapons[local.activeSlot].id];
-    const gap = Math.round(3 + w.spread * 36 + this.crosshairRecoil * 4.5);
-    const x = Math.round(cx);
-    const y = Math.round(cy);
+    const gap = 3 + w.spread * 36 + this.crosshairRecoil * 4.5;
+    const x = cx;
+    const y = cy;
 
     ctx.strokeStyle = local.reloadTimer > 0 ? '#fbbf24' : '#e2e8f0';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x - gap - 4, y + 0.5);
-    ctx.lineTo(x - gap, y + 0.5);
-    ctx.moveTo(x + gap, y + 0.5);
-    ctx.lineTo(x + gap + 4, y + 0.5);
-    ctx.moveTo(x + 0.5, y - gap - 4);
-    ctx.lineTo(x + 0.5, y - gap);
-    ctx.moveTo(x + 0.5, y + gap);
-    ctx.lineTo(x + 0.5, y + gap + 4);
+    ctx.moveTo(x - gap - 4, y);
+    ctx.lineTo(x - gap, y);
+    ctx.moveTo(x + gap, y);
+    ctx.lineTo(x + gap + 4, y);
+    ctx.moveTo(x, y - gap - 4);
+    ctx.lineTo(x, y - gap);
+    ctx.moveTo(x, y + gap);
+    ctx.lineTo(x, y + gap + 4);
     ctx.stroke();
+
+    ctx.fillStyle = local.reloadTimer > 0 ? '#fbbf24' : '#22d3ee';
+    ctx.beginPath();
+    ctx.arc(x, y, 0.9, 0, Math.PI * 2);
+    ctx.fill();
 
     if (this.hitMarkerTimer > 0) {
       this.drawHitMarker(x, y);
@@ -2057,7 +3278,7 @@ export class ArenaRenderer {
   private drawHitMarker(x: number, y: number): void {
     const ctx = this.ctx;
     const progress = this.hitMarkerTimer / Math.max(0.01, this.hitMarkerMaxTimer);
-    const pop = Math.round(progress * 2.5);
+    const pop = progress * 2.5;
     const inner = 2 + pop;
     const outer = (this.hitMarkerKind === 'kill' ? 7 : 5) + pop;
 
@@ -2074,7 +3295,6 @@ export class ArenaRenderer {
     ctx.globalAlpha = Math.min(1, progress * 1.5);
     ctx.lineWidth = this.hitMarkerKind === 'kill' ? 1.5 : 1;
 
-    // Dark outline pass for visibility over bright muzzle flashes
     ctx.strokeStyle = '#06090f';
     ctx.beginPath();
     ctx.moveTo(x - outer - 1, y - outer - 1);

@@ -282,31 +282,40 @@ export class RetroAudio {
     const jitter = 0.96 + Math.random() * 0.08;
 
     if (weaponId === 'assault_rifle') {
-      // Crisp high-tech pulse snap + tight mechanical click
-      this.tone('square', 460 * jitter, 155 * jitter, 0.065, volume * 0.6, t);
-      this.tone('triangle', 220 * jitter, 85, 0.055, volume * 0.45, t);
-      this.noiseBurst(0.045, 2200, volume * 0.42, t, 'bandpass');
+      // Punchy rifle transient: sharp supersonic crack + chest sub-punch + bolt cycle + brass clink
+      this.tone('sine', 165 * jitter, 48, 0.065, volume * 0.72, t);
+      this.tone('sawtooth', 420 * jitter, 120 * jitter, 0.05, volume * 0.45, t);
+      this.noiseBurst(0.065, 2400, volume * 0.65, t, 'bandpass');
+      this.noiseBurst(0.11, 950, volume * 0.32, t + 0.015, 'lowpass');
+      this.tone('triangle', 2600 * jitter, 2200, 0.02, volume * 0.14, t + 0.19);
     } else if (weaponId === 'pistol') {
-      // Sharp snappy tactical sidearm crack
-      this.tone('triangle', 680 * jitter, 165, 0.085, volume * 0.9, t);
-      this.tone('square', 320 * jitter, 110, 0.05, volume * 0.35, t);
-      this.noiseBurst(0.055, 2800, volume * 0.55, t, 'highpass');
+      // Tight crisp 9mm/tactical crack + slide snap + brass clink
+      this.tone('sine', 210 * jitter, 62, 0.06, volume * 0.75, t);
+      this.tone('triangle', 740 * jitter, 175, 0.075, volume * 0.65, t);
+      this.noiseBurst(0.075, 3100, volume * 0.7, t, 'highpass');
+      this.tone('triangle', 3100 * jitter, 2500, 0.018, volume * 0.12, t + 0.21);
     } else if (weaponId === 'shotgun') {
-      // Heavy chest-thump scatter blast + delayed pump clack
-      this.tone('sawtooth', 210 * jitter, 48, 0.17, volume * 0.95, t);
-      this.tone('sine', 130, 38, 0.16, volume * 0.85, t);
-      this.noiseBurst(0.16, 1150, volume * 0.95, t, 'lowpass');
-      this.noiseBurst(0.035, 2600, volume * 0.28, t + 0.13, 'bandpass');
+      // Deep 12-gauge chest boom + wide propellant roar + crisp pump rack clack
+      this.tone('sine', 145 * jitter, 34, 0.19, volume * 1.05, t);
+      this.tone('sawtooth', 220 * jitter, 46, 0.16, volume * 0.75, t);
+      this.noiseBurst(0.22, 1100, volume * 1.05, t, 'lowpass');
+      this.noiseBurst(0.1, 2600, volume * 0.45, t, 'bandpass');
+      // Pump rack two-click
+      this.noiseBurst(0.032, 2400, volume * 0.34, t + 0.16, 'bandpass');
+      this.noiseBurst(0.03, 3000, volume * 0.32, t + 0.23, 'bandpass');
     } else if (weaponId === 'plasma_launcher') {
-      // Resonant sci-fi mortar thoomp + harmonic plasma whoosh
-      this.tone('sawtooth', 280 * jitter, 72, 0.22, volume * 0.85, t);
-      this.tone('sine', 760 * jitter, 190, 0.2, volume * 0.6, t);
-      this.noiseBurst(0.14, 900, volume * 0.45, t, 'bandpass');
+      // Resonant magnetic launch thump + ionized plasma arc + tail hum
+      this.tone('sine', 180 * jitter, 42, 0.22, volume * 0.9, t);
+      this.tone('sawtooth', 320 * jitter, 76, 0.22, volume * 0.65, t);
+      this.tone('sine', 780 * jitter, 185, 0.2, volume * 0.48, t);
+      this.noiseBurst(0.18, 950, volume * 0.48, t, 'bandpass');
     } else if (weaponId === 'sniper') {
-      // Supersonic railgun crack + electromagnetic whine-down
-      this.tone('sawtooth', 1320 * jitter, 160, 0.21, volume * 0.85, t);
-      this.tone('sine', 1900 * jitter, 420, 0.18, volume * 0.45, t);
-      this.noiseBurst(0.14, 3400, volume * 0.75, t, 'highpass');
+      // Supersonic whip crack + deep barrel boom + metallic capacitor whine-down
+      this.tone('sine', 190, 38, 0.22, volume * 0.95, t);
+      this.tone('sawtooth', 1360 * jitter, 145, 0.22, volume * 0.75, t);
+      this.tone('sine', 1950 * jitter, 410, 0.18, volume * 0.38, t);
+      this.noiseBurst(0.19, 3200, volume * 0.85, t, 'highpass');
+      this.noiseBurst(0.24, 900, volume * 0.45, t + 0.02, 'lowpass');
     }
   }
 
@@ -314,18 +323,19 @@ export class RetroAudio {
     if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
     if (killed) {
-      // Crisp arcade kill confirm double-tick + punch
       this.tone('triangle', 680, 960, 0.06, 0.16, t);
       this.tone('sine', 960, 1280, 0.09, 0.16, t + 0.045);
-      this.noiseBurst(0.05, 2600, 0.12, t, 'bandpass');
+      this.noiseBurst(0.055, 2500, 0.14, t, 'bandpass');
     }
     if (shieldBreak) {
-      this.tone('sawtooth', 1050, 220, 0.18, 0.22, t);
-      this.noiseBurst(0.15, 3200, 0.2, t, 'highpass');
+      this.tone('sawtooth', 1120, 210, 0.19, 0.22, t);
+      this.noiseBurst(0.16, 3400, 0.22, t, 'highpass');
     } else if (shieldHit) {
-      this.tone('sine', 920, 560, 0.05, 0.13, t);
+      this.tone('sine', 920, 520, 0.055, 0.13, t);
+      this.noiseBurst(0.03, 3800, 0.06, t, 'highpass');
     } else if (!killed) {
-      this.tone('triangle', 540, 320, 0.045, 0.15, t);
+      this.tone('sine', 150, 58, 0.045, 0.16, t);
+      this.noiseBurst(0.04, 1700, 0.11, t, 'bandpass');
     }
   }
 
@@ -333,29 +343,35 @@ export class RetroAudio {
     if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
     if (isBoss) {
-      this.tone('sawtooth', 190, 36, 0.42, volume * 1.3, t);
-      this.tone('square', 440, 88, 0.35, volume * 0.8, t + 0.04);
-      this.noiseBurst(0.36, 850, volume * 1.1, t, 'lowpass');
+      this.tone('sine', 120, 26, 0.48, volume * 1.35, t);
+      this.tone('sawtooth', 190, 36, 0.42, volume * 1.1, t);
+      this.tone('square', 440, 88, 0.35, volume * 0.65, t + 0.04);
+      this.noiseBurst(0.45, 820, volume * 1.15, t, 'lowpass');
     } else {
-      this.tone('sawtooth', 260, 62, 0.14, volume * 0.85, t);
-      this.noiseBurst(0.12, 1400, volume * 0.7, t, 'bandpass');
+      this.tone('sine', 140, 42, 0.16, volume * 0.9, t);
+      this.tone('sawtooth', 240, 58, 0.14, volume * 0.72, t);
+      this.noiseBurst(0.14, 1400, volume * 0.72, t, 'bandpass');
     }
   }
 
   playMelee(hit: boolean): void {
     if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
-    this.noiseBurst(0.09, 1100, 0.18, t, 'bandpass');
+    this.noiseBurst(0.095, 1100, 0.19, t, 'bandpass');
     if (hit) {
-      this.tone('square', 175, 52, 0.12, 0.26, t);
+      this.tone('sine', 145, 42, 0.13, 0.28, t);
+      this.tone('square', 180, 55, 0.1, 0.18, t);
     }
   }
 
   playExplosion(): void {
     if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
-    this.tone('sawtooth', 145, 30, 0.34, 0.32, t);
-    this.noiseBurst(0.32, 560, 0.34, t, 'lowpass');
+    // Deep shockwave sub-boom + mid blast roar + falling debris crackle
+    this.tone('sine', 110, 24, 0.44, 0.42, t);
+    this.tone('sawtooth', 150, 30, 0.34, 0.28, t);
+    this.noiseBurst(0.42, 520, 0.38, t, 'lowpass');
+    this.noiseBurst(0.18, 1800, 0.16, t + 0.06, 'bandpass');
   }
 
   playPickup(): void {
