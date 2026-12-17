@@ -45,6 +45,7 @@ export class InputController {
   private canvas: HTMLCanvasElement;
   private onUnlockAudio: () => void;
   private onTouchDetected: () => void;
+  private onPauseToggle?: () => void;
 
   private keyDownHandler = (e: KeyboardEvent) => this.onKeyDown(e);
   private keyUpHandler = (e: KeyboardEvent) => this.onKeyUp(e);
@@ -57,11 +58,13 @@ export class InputController {
   constructor(
     canvas: HTMLCanvasElement,
     onUnlockAudio: () => void,
-    onTouchDetected: () => void
+    onTouchDetected: () => void,
+    onPauseToggle?: () => void
   ) {
     this.canvas = canvas;
     this.onUnlockAudio = onUnlockAudio;
     this.onTouchDetected = onTouchDetected;
+    this.onPauseToggle = onPauseToggle;
 
     this.isTouchDevice =
       'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -95,6 +98,15 @@ export class InputController {
     if (this.isTypingInInput(e)) return;
     this.onUnlockAudio();
     const code = e.code;
+
+    if (code === 'Escape') {
+      e.preventDefault();
+      if (!this.keys.has(code)) {
+        this.onPauseToggle?.();
+      }
+      this.keys.add(code);
+      return;
+    }
 
     if (code === 'Tab') {
       e.preventDefault();
@@ -374,6 +386,28 @@ export class InputController {
     this.latchedReload = false;
 
     return frame;
+  }
+
+  sampleIdleFrame(tick: number): InputFrame {
+    this.seq += 1;
+    this.latchedSwap = false;
+    this.latchedGrenade = false;
+    this.latchedMelee = false;
+    this.latchedInteract = false;
+    this.latchedReload = false;
+    return {
+      seq: this.seq,
+      tick,
+      moveX: 0,
+      moveY: 0,
+      aimAngle: this.aimAngle,
+      fire: false,
+      reload: false,
+      swap: false,
+      grenade: false,
+      melee: false,
+      interact: false,
+    };
   }
 
   resetAll(): void {

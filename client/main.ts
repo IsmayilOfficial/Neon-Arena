@@ -76,6 +76,7 @@ class NeonArenaApp {
   private accumulator = 0;
   private clientTick = 0;
   private touchScoreboardToggle = false;
+  private isPaused = false;
 
   // Menu form state
   private playerName = 'SPARTAN';
@@ -89,6 +90,8 @@ class NeonArenaApp {
   // DOM Elements
   private menuEl!: HTMLElement;
   private gameEl!: HTMLElement;
+  private aboutOverlayEl!: HTMLElement;
+  private mapPreviewEl!: HTMLElement;
   private roomsListEl!: HTMLElement;
   private menuErrorEl!: HTMLElement;
   private hudTopEl!: HTMLElement;
@@ -96,6 +99,7 @@ class NeonArenaApp {
   private hudWeaponsEl!: HTMLElement;
   private killFeedEl!: HTMLElement;
   private bossBarEl!: HTMLElement;
+  private pauseOverlayEl!: HTMLElement;
   private lobbyOverlayEl!: HTMLElement;
   private endOverlayEl!: HTMLElement;
   private scoreboardEl!: HTMLElement;
@@ -118,6 +122,8 @@ class NeonArenaApp {
         this.pendingInputs = [];
         this.predictedLocal = null;
         this.lastEventTick = -1;
+        this.isPaused = false;
+        this.touchScoreboardToggle = false;
         this.renderer.clearDeathCam();
         this.menuError = '';
         this.setScreen('room');
@@ -146,52 +152,69 @@ class NeonArenaApp {
 
   private buildDOM(): void {
     this.root.innerHTML = `
-      <div class="relative w-full h-full bg-[#090d14] text-slate-100 overflow-hidden flex flex-col">
+      <div class="relative w-full h-full bg-[#060a12] text-slate-100 overflow-hidden flex flex-col">
         <!-- MENU SCREEN -->
-        <div id="menu-screen" class="flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-8">
-          <div class="max-w-5xl mx-auto">
-            <header class="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-800">
+        <div id="menu-screen" class="arcade-bg arcade-scroll flex-1 overflow-y-auto px-4 py-5 sm:px-6 md:px-10 md:py-8">
+          <div class="max-w-6xl mx-auto">
+            <header class="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-cyan-500/20">
               <div>
-                <h1 class="font-display text-3xl md:text-4xl font-bold tracking-tight text-white">NEON ARENA</h1>
-                <p class="text-sm text-slate-400 mt-1">Retro 2D Tactical Arena Shooter · Regenerating Shields · Two-Weapon Loadout</p>
+                <div class="flex items-center gap-3">
+                  <h1 class="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                    NEON <span class="text-cyan-300">ARENA</span>
+                  </h1>
+                </div>
+                <p class="text-xs sm:text-sm text-slate-400 mt-1">
+                  Retro 2D Tactical Shooter · Regenerating Shields · Twin-Weapon Loadout
+                </p>
               </div>
-              <div class="flex items-center gap-4 text-xs text-slate-400">
+              <div class="flex items-center gap-3 text-xs text-slate-400">
                 <span id="conn-badge" class="font-mono-tabular">Connecting</span>
-                <span aria-hidden="true">·</span>
-                <button id="btn-mute-menu" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer">Audio On</button>
+                <span aria-hidden="true" class="text-slate-700">·</span>
+                <button id="btn-mute-menu" class="arcade-btn-secondary min-h-[40px] px-4 py-2 rounded-md text-xs font-display font-bold tracking-wide cursor-pointer whitespace-nowrap">Audio On</button>
               </div>
             </header>
 
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-6">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 mt-6 items-start">
               <!-- LEFT: MATCH CONFIG & LAUNCH -->
-              <section class="lg:col-span-7 bg-[#101724] border border-slate-800 rounded-lg p-5 space-y-5">
+              <section class="lg:col-span-7 arcade-panel rounded-lg p-4 sm:p-6 space-y-5">
+                <div class="flex items-center justify-between border-b border-slate-800/90 pb-3">
+                  <h2 class="font-display text-base sm:text-lg font-bold tracking-wide text-white">Match Setup</h2>
+                  <span class="text-xs font-mono-tabular text-cyan-300/80">2–12 Combatants</span>
+                </div>
+
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label class="block text-xs font-medium text-slate-400 mb-1.5">Callsign</label>
+                    <label for="input-name" class="block text-xs font-medium text-slate-400 mb-1.5">Callsign</label>
                     <input id="input-name" type="text" maxlength="16" value="SPARTAN"
-                      class="w-full px-3 py-2 rounded bg-[#090d14] border border-slate-700 text-sm text-white focus:outline-none focus:border-cyan-400" />
+                      class="arcade-input w-full min-h-[42px] px-3 py-2 rounded-md text-sm font-medium" />
                   </div>
                   <div>
-                    <label class="block text-xs font-medium text-slate-400 mb-1.5">Arena Map</label>
+                    <label for="select-map" class="block text-xs font-medium text-slate-400 mb-1.5">Arena Map</label>
                     <select id="select-map"
-                      class="w-full px-3 py-2 rounded bg-[#090d14] border border-slate-700 text-sm text-white focus:outline-none focus:border-cyan-400">
+                      class="arcade-input w-full min-h-[42px] px-3 py-2 rounded-md text-sm font-medium cursor-pointer">
                       ${MAP_ORDER.map((id) => `<option value="${id}">${MAPS[id].name}</option>`).join('')}
                     </select>
                   </div>
                 </div>
 
+                <!-- LIVE TACTICAL MAP PREVIEW -->
+                <div id="map-preview" class="arcade-subpanel rounded-md p-3"></div>
+
                 <div>
-                  <label class="block text-xs font-medium text-slate-400 mb-2">Game Mode</label>
-                  <div id="mode-grid" class="grid grid-cols-2 gap-2.5">
+                  <div class="flex items-center justify-between mb-2">
+                    <label class="text-xs font-medium text-slate-400">Game Mode</label>
+                    <span class="text-[11px] font-mono-tabular text-slate-500">Select ruleset</span>
+                  </div>
+                  <div id="mode-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     ${(Object.keys(MODE_LABELS) as GameMode[])
                       .map(
                         (m) => `
-                      <button data-mode="${m}" class="mode-btn text-left p-3 rounded border transition-colors cursor-pointer ${
+                      <button data-mode="${m}" class="mode-btn text-left p-3 rounded-md border transition-colors cursor-pointer min-h-[58px] ${
                           m === 'ffa'
                             ? 'bg-cyan-500/15 border-cyan-400 text-white'
-                            : 'bg-[#090d14] border-slate-800 text-slate-300 hover:border-slate-700'
+                            : 'bg-[#070b13] border-slate-800 text-slate-300 hover:border-slate-600'
                         }">
-                        <div class="font-display font-bold text-sm">${MODE_LABELS[m].label}</div>
+                        <div class="font-display font-bold text-sm tracking-wide">${MODE_LABELS[m].label}</div>
                         <div class="text-xs text-slate-400 mt-0.5">${MODE_LABELS[m].desc}</div>
                       </button>
                     `
@@ -202,23 +225,26 @@ class NeonArenaApp {
 
                 <div class="grid grid-cols-2 gap-4">
                   <div>
-                    <label class="block text-xs font-medium text-slate-400 mb-1.5">Max Players (2–12)</label>
+                    <label for="input-max-players" class="block text-xs font-medium text-slate-400 mb-1.5">Max Players (2–12)</label>
                     <input id="input-max-players" type="number" min="2" max="12" value="8"
-                      class="w-full px-3 py-2 rounded bg-[#090d14] border border-slate-700 text-sm text-white font-mono-tabular focus:outline-none focus:border-cyan-400" />
+                      class="arcade-input w-full min-h-[42px] px-3 py-2 rounded-md text-sm font-mono-tabular" />
                   </div>
                   <div>
-                    <label class="block text-xs font-medium text-slate-400 mb-1.5">Bot Backfill Target</label>
+                    <label for="input-bots" class="block text-xs font-medium text-slate-400 mb-1.5">Bot Backfill Target</label>
                     <input id="input-bots" type="number" min="0" max="11" value="5"
-                      class="w-full px-3 py-2 rounded bg-[#090d14] border border-slate-700 text-sm text-white font-mono-tabular focus:outline-none focus:border-cyan-400" />
+                      class="arcade-input w-full min-h-[42px] px-3 py-2 rounded-md text-sm font-mono-tabular" />
                   </div>
                 </div>
 
-                <div class="flex flex-wrap gap-3 pt-1">
-                  <button id="btn-solo" class="flex-1 min-w-[180px] px-5 py-2.5 rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer whitespace-nowrap">
+                <div class="flex flex-col sm:flex-row gap-3 pt-1">
+                  <button id="btn-solo" class="arcade-btn-primary flex-1 min-h-[46px] px-5 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
                     Play Offline Bots
                   </button>
-                  <button id="btn-create-online" class="flex-1 min-w-[180px] px-5 py-2.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-display font-bold text-sm tracking-wide transition-colors cursor-pointer whitespace-nowrap">
+                  <button id="btn-create-online" class="arcade-btn-secondary flex-1 min-h-[46px] px-5 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
                     Create Online Room
+                  </button>
+                  <button id="btn-about" class="arcade-btn-secondary min-h-[46px] px-5 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
+                    ABOUT
                   </button>
                 </div>
 
@@ -227,37 +253,81 @@ class NeonArenaApp {
 
               <!-- RIGHT: JOIN BY CODE & PUBLIC ROOMS & CONTROLS -->
               <section class="lg:col-span-5 space-y-5">
-                <div class="bg-[#101724] border border-slate-800 rounded-lg p-5 space-y-3">
-                  <h2 class="font-display text-base font-bold text-white">Join Room by Code</h2>
-                  <div class="flex gap-2">
-                    <input id="input-code" type="text" maxlength="6" placeholder="e.g. AX7K2"
-                      class="flex-1 px-3 py-2 rounded bg-[#090d14] border border-slate-700 text-sm uppercase font-mono-tabular text-white focus:outline-none focus:border-cyan-400" />
-                    <button id="btn-join-code" class="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-sm font-medium text-white cursor-pointer whitespace-nowrap">Join</button>
+                <div class="arcade-panel rounded-lg p-4 sm:p-5 space-y-3.5">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2.5">
+                    <h2 class="font-display text-base font-bold tracking-wide text-white">Online Arena</h2>
+                    <span class="text-xs font-mono-tabular text-slate-400">Room Browser</span>
                   </div>
 
-                  <div class="flex items-center justify-between pt-2">
-                    <span class="text-xs font-medium text-slate-400">Active Public Rooms</span>
-                    <button id="btn-refresh-rooms" class="text-xs text-cyan-400 hover:text-cyan-300 cursor-pointer">Refresh</button>
+                  <div class="flex gap-2">
+                    <input id="input-code" type="text" maxlength="6" placeholder="ROOM CODE (e.g. AX7K2)"
+                      class="arcade-input flex-1 min-h-[42px] px-3 py-2 rounded-md text-sm uppercase font-mono-tabular" />
+                    <button id="btn-join-code" class="arcade-btn-secondary min-h-[42px] px-4 py-2 rounded-md text-sm font-display font-bold cursor-pointer whitespace-nowrap">Join</button>
                   </div>
-                  <div id="rooms-list" class="space-y-2 max-h-40 overflow-y-auto text-xs text-slate-400">
+
+                  <div class="flex items-center justify-between pt-1">
+                    <span class="text-xs font-medium text-slate-400">Active Public Rooms</span>
+                    <button id="btn-refresh-rooms" class="text-xs font-medium text-cyan-400 hover:text-cyan-300 cursor-pointer py-1 px-2">Refresh</button>
+                  </div>
+                  <div id="rooms-list" class="arcade-scroll space-y-2 max-h-44 overflow-y-auto text-xs text-slate-400 pr-0.5">
                     No active public rooms yet.
                   </div>
                 </div>
 
-                <div class="bg-[#101724] border border-slate-800 rounded-lg p-5">
-                  <h2 class="font-display text-base font-bold text-white mb-2">Controls & Combat</h2>
-                  <div class="grid grid-cols-2 gap-y-1.5 gap-x-3 text-xs text-slate-300">
-                    <div><span class="font-mono-tabular text-cyan-400">WASD</span> Move</div>
-                    <div><span class="font-mono-tabular text-cyan-400">Mouse / LMB</span> Aim & Fire</div>
-                    <div><span class="font-mono-tabular text-cyan-400">Q / Wheel</span> Swap Weapon</div>
-                    <div><span class="font-mono-tabular text-cyan-400">E</span> Swap Pickup</div>
-                    <div><span class="font-mono-tabular text-cyan-400">R</span> Reload</div>
-                    <div><span class="font-mono-tabular text-cyan-400">G</span> Throw Frag</div>
-                    <div><span class="font-mono-tabular text-cyan-400">F / RMB</span> Melee Strike</div>
-                    <div><span class="font-mono-tabular text-cyan-400">Tab</span> Scoreboard</div>
+                <div class="arcade-panel rounded-lg p-4 sm:p-5 space-y-3">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2.5">
+                    <h2 class="font-display text-base font-bold tracking-wide text-white">Controls & Combat</h2>
+                    <span class="text-[11px] font-mono-tabular text-slate-400">Desktop & Touch</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-y-2 gap-x-3 text-xs text-slate-300">
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">WASD</span> Move</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">Mouse / LMB</span> Aim & Fire</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">Q / Wheel</span> Swap Weapon</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">E</span> Swap Pickup</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">R</span> Reload</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">G</span> Throw Frag</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">F / RMB</span> Melee Strike</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">Tab / Esc</span> Scores / Pause</div>
+                  </div>
+                  <div class="arcade-subpanel rounded px-3 py-2 text-[11px] text-slate-400">
+                    Mobile: Left thumb moves, right thumb aims & fires, top bar opens Pause & Scores.
                   </div>
                 </div>
               </section>
+            </div>
+          </div>
+        </div>
+
+        <!-- ABOUT DEVELOPER OVERLAY -->
+        <div id="about-overlay" class="hidden z-40 fixed inset-0 bg-[#060a12]/85 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="about-title">
+          <div id="about-card" class="w-full max-w-lg max-h-[90vh] overflow-y-auto arcade-scroll arcade-panel rounded-lg p-5 sm:p-6 space-y-5">
+            <div class="flex items-start justify-between gap-3 border-b border-slate-800/90 pb-3">
+              <div>
+                <h2 id="about-title" class="font-display text-xl sm:text-2xl font-bold tracking-wide text-cyan-300">
+                  ABOUT THE DEVELOPER
+                </h2>
+              </div>
+              <button id="btn-about-back" class="arcade-btn-secondary min-h-[40px] px-4 py-1.5 rounded-md font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shrink-0">
+                BACK
+              </button>
+            </div>
+
+            <div class="arcade-subpanel rounded-md p-4 sm:p-5 space-y-3 text-sm text-slate-200 leading-relaxed">
+              <p class="font-medium text-white">Hi, I'm Ismayil Tahmazov.</p>
+              <p>I'm a QA Engineer working in manual and automation testing, and I build games and web projects in my free time.</p>
+              <p>This 2D shooter was built by me as a learning project to practice game development, JavaScript, and clean code structure.</p>
+              <p class="text-cyan-300 font-medium">Thanks for playing!</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <a href="https://github.com/IsmayilOfficial" target="_blank" rel="noopener noreferrer"
+                class="arcade-btn-secondary min-h-[44px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide flex items-center justify-center whitespace-nowrap">
+                GitHub
+              </a>
+              <a href="https://www.linkedin.com/in/ismayil-tahmazov-3bab17141" target="_blank" rel="noopener noreferrer"
+                class="arcade-btn-primary min-h-[44px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide flex items-center justify-center whitespace-nowrap">
+                LinkedIn
+              </a>
             </div>
           </div>
         </div>
@@ -266,55 +336,64 @@ class NeonArenaApp {
         <div id="game-screen" class="hidden relative flex-1 w-full h-full bg-[#06090f] items-center justify-center overflow-hidden">
           <canvas id="game-canvas" class="pixel-canvas w-full h-full object-contain"></canvas>
 
-          <!-- TOP HUD BAR & UTILITY CONTROLS (NON-OVERLAPPING FLEX ROW) -->
-          <div class="pointer-events-none absolute top-2 inset-x-2 flex flex-wrap items-start justify-between gap-2">
-            <div id="hud-top" class="flex items-center gap-2 sm:gap-3 px-2.5 sm:px-3.5 py-1 rounded bg-[#090d14]/85 border border-slate-800 text-[11px] sm:text-xs font-mono-tabular"></div>
-            <div class="flex flex-col items-end gap-1.5">
+          <!-- TOP HUD BAR: LEAVES TOP-LEFT OPEN FOR MINIMAP, CENTERS SCORE/TIMER -->
+          <div class="pointer-events-none z-10 absolute top-2 inset-x-2 flex items-start justify-between gap-2">
+            <div class="hidden sm:block sm:w-36 shrink-0"></div>
+            <div id="hud-top" class="hud-panel flex items-center gap-2.5 sm:gap-4 px-3 sm:px-4 py-1.5 rounded-md border border-slate-700/80 font-mono-tabular"></div>
+            <div class="flex flex-col items-end gap-1.5 shrink-0">
               <div class="flex items-center gap-1.5 pointer-events-auto">
-                <button id="btn-scores-touch" class="px-2.5 py-1 rounded bg-[#090d14]/85 border border-slate-700 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer">Scores</button>
-                <button id="btn-mute-game" class="px-2.5 py-1 rounded bg-[#090d14]/85 border border-slate-700 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer">Mute</button>
-                <button id="btn-leave-room" class="px-2.5 py-1 rounded bg-rose-950/80 border border-rose-800 text-xs text-rose-200 hover:bg-rose-900 cursor-pointer">Leave</button>
+                <span id="hud-meta" class="hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded hud-panel border border-slate-800 text-[11px] font-mono-tabular text-slate-400"></span>
+                <button id="btn-scores-touch" class="px-2.5 py-1.5 sm:py-1 rounded hud-panel border border-slate-700 text-[11px] sm:text-xs font-medium text-slate-200 hover:border-cyan-400/60 hover:text-cyan-200 transition-colors cursor-pointer whitespace-nowrap">Scores</button>
+                <button id="btn-mute-game" class="hidden sm:inline-flex px-2.5 py-1 rounded hud-panel border border-slate-700 text-xs font-medium text-slate-200 hover:border-cyan-400/60 hover:text-cyan-200 transition-colors cursor-pointer whitespace-nowrap">Mute</button>
+                <button id="btn-pause-game" class="px-2.5 py-1.5 sm:py-1 rounded hud-panel border border-cyan-500/45 text-[11px] sm:text-xs font-display font-bold tracking-wide text-cyan-200 hover:border-cyan-300 hover:bg-cyan-500/15 transition-colors cursor-pointer whitespace-nowrap">Pause</button>
+                <button id="btn-leave-room" class="hidden sm:inline-flex px-2.5 py-1 rounded bg-rose-950/85 border border-rose-700/80 text-xs font-medium text-rose-200 hover:bg-rose-900 transition-colors cursor-pointer whitespace-nowrap">Leave</button>
               </div>
               <div id="kill-feed" class="pointer-events-none flex flex-col items-end gap-1 text-[10px] sm:text-[11px] font-mono-tabular"></div>
             </div>
           </div>
 
           <!-- BOSS BAR (SURVIVAL) -->
-          <div id="boss-bar" class="hidden pointer-events-none absolute top-11 left-1/2 -translate-x-1/2 w-56 sm:w-64 px-3 py-1.5 rounded bg-[#090d14]/90 border border-rose-500/50">
+          <div id="boss-bar" class="hidden pointer-events-none z-10 absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 w-60 sm:w-72 px-3 py-1.5 rounded-md hud-panel border border-rose-500/60">
           </div>
 
           <!-- BOTTOM LEFT: SHIELD / HEALTH / GRENADES -->
-          <div id="hud-vitals" class="pointer-events-none absolute bottom-2 left-2 w-44 sm:w-60 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded bg-[#090d14]/85 border border-slate-800 space-y-1">
+          <div id="hud-vitals" class="pointer-events-none z-10 absolute bottom-2 left-2 w-48 sm:w-64 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md hud-panel border border-slate-700/80 border-l-2 border-l-cyan-400 space-y-1.5">
           </div>
 
-          <!-- BOTTOM RIGHT: TWO-WEAPON LOADOUT -->
-          <div id="hud-weapons" class="pointer-events-none absolute bottom-2 right-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded bg-[#090d14]/85 border border-slate-800 text-right">
+          <!-- BOTTOM RIGHT: TWO-WEAPON LOADOUT & AMMO -->
+          <div id="hud-weapons" class="pointer-events-none z-10 absolute bottom-2 right-2 min-w-[168px] sm:min-w-[216px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md hud-panel border border-slate-700/80 border-r-2 text-right">
           </div>
 
           <!-- RESPAWN NOTICE -->
-          <div id="respawn-banner" class="hidden pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 px-5 py-2.5 rounded bg-[#090d14]/90 border border-rose-500/60 font-display text-lg font-bold text-rose-300">
+          <div id="respawn-banner" class="hidden pointer-events-none z-10 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 px-5 py-2.5 rounded-md hud-panel border border-rose-500/70 font-display text-base sm:text-lg font-bold tracking-wide text-rose-300">
+          </div>
+
+          <!-- PAUSE OVERLAY (ESC OR PAUSE BUTTON) -->
+          <div id="pause-overlay" class="hidden z-30 absolute inset-0 bg-[#060a12]/80 backdrop-blur-xs flex items-center justify-center p-4">
+            <div id="pause-card" class="w-full max-w-md arcade-panel rounded-lg p-5 sm:p-6 space-y-4">
+            </div>
           </div>
 
           <!-- PRE-MATCH LOBBY OVERLAY -->
-          <div id="lobby-overlay" class="hidden absolute inset-0 bg-[#090d14]/85 flex items-center justify-center p-4">
-            <div id="lobby-card" class="w-full max-w-lg bg-[#101724] border border-slate-700 rounded-lg p-6 space-y-4">
+          <div id="lobby-overlay" class="hidden z-30 absolute inset-0 bg-[#060a12]/85 backdrop-blur-xs flex items-center justify-center p-4">
+            <div id="lobby-card" class="w-full max-w-lg arcade-panel rounded-lg p-5 sm:p-6 space-y-4">
             </div>
           </div>
 
           <!-- MATCH END OVERLAY -->
-          <div id="end-overlay" class="hidden absolute inset-0 bg-[#090d14]/85 flex items-center justify-center p-4">
-            <div id="end-card" class="w-full max-w-lg bg-[#101724] border border-slate-700 rounded-lg p-6 space-y-4">
+          <div id="end-overlay" class="hidden z-30 absolute inset-0 bg-[#060a12]/85 backdrop-blur-xs flex items-center justify-center p-4">
+            <div id="end-card" class="w-full max-w-xl arcade-panel rounded-lg p-5 sm:p-6 space-y-4">
             </div>
           </div>
 
           <!-- SCOREBOARD OVERLAY (TAB) -->
-          <div id="scoreboard-overlay" class="hidden pointer-events-none absolute inset-0 bg-[#090d14]/70 flex items-center justify-center p-4">
-            <div id="scoreboard-card" class="w-full max-w-2xl bg-[#101724] border border-slate-700 rounded-lg p-5">
+          <div id="scoreboard-overlay" class="hidden z-20 pointer-events-none absolute inset-0 bg-[#060a12]/72 flex items-center justify-center p-4">
+            <div id="scoreboard-card" class="w-full max-w-2xl arcade-panel rounded-lg p-4 sm:p-5 overflow-x-auto">
             </div>
           </div>
 
           <!-- MOBILE TWIN-STICK TOUCH CONTROLS -->
-          <div id="touch-controls" class="hidden pointer-events-none absolute inset-0">
+          <div id="touch-controls" class="hidden z-10 pointer-events-none absolute inset-0">
             <div id="touch-move-zone" class="pointer-events-auto absolute bottom-16 left-3 w-28 h-28 rounded-full border border-cyan-400/35 bg-slate-900/30 flex items-center justify-center">
               <div class="w-10 h-10 rounded-full bg-cyan-400/35 border border-cyan-300/70 transition-transform duration-75"></div>
             </div>
@@ -337,6 +416,8 @@ class NeonArenaApp {
 
     this.menuEl = document.getElementById('menu-screen')!;
     this.gameEl = document.getElementById('game-screen')!;
+    this.aboutOverlayEl = document.getElementById('about-overlay')!;
+    this.mapPreviewEl = document.getElementById('map-preview')!;
     this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
     this.roomsListEl = document.getElementById('rooms-list')!;
     this.menuErrorEl = document.getElementById('menu-error')!;
@@ -345,6 +426,7 @@ class NeonArenaApp {
     this.hudWeaponsEl = document.getElementById('hud-weapons')!;
     this.killFeedEl = document.getElementById('kill-feed')!;
     this.bossBarEl = document.getElementById('boss-bar')!;
+    this.pauseOverlayEl = document.getElementById('pause-overlay')!;
     this.lobbyOverlayEl = document.getElementById('lobby-overlay')!;
     this.endOverlayEl = document.getElementById('end-overlay')!;
     this.scoreboardEl = document.getElementById('scoreboard-overlay')!;
@@ -355,7 +437,16 @@ class NeonArenaApp {
     this.input = new InputController(
       this.canvas,
       () => this.audio.unlock(),
-      () => this.updateTouchVisibility()
+      () => this.updateTouchVisibility(),
+      () => {
+        if (this.screen === 'menu' && !this.aboutOverlayEl.classList.contains('hidden')) {
+          this.setAboutOpen(false);
+          return;
+        }
+        if (this.screen === 'room' && this.latestSnapshot?.phase === 'playing') {
+          this.setPaused(!this.isPaused);
+        }
+      }
     );
 
     this.input.bindTouchZones(
@@ -370,6 +461,7 @@ class NeonArenaApp {
       }
     );
 
+    this.renderMapPreview();
     this.bindMenuEvents();
   }
 
@@ -385,6 +477,7 @@ class NeonArenaApp {
     });
     mapSelect.addEventListener('change', () => {
       this.selectedMap = mapSelect.value as MapId;
+      this.renderMapPreview();
     });
     maxPlayersInput.addEventListener('change', () => {
       this.maxPlayers = Math.max(2, Math.min(12, Number(maxPlayersInput.value) || 8));
@@ -404,10 +497,10 @@ class NeonArenaApp {
         this.selectedMode = mode;
         document.querySelectorAll('.mode-btn').forEach((other) => {
           const active = (other as HTMLElement).dataset.mode === mode;
-          other.className = `mode-btn text-left p-3 rounded border transition-colors cursor-pointer ${
+          other.className = `mode-btn text-left p-3 rounded-md border transition-colors cursor-pointer min-h-[58px] ${
             active
               ? 'bg-cyan-500/15 border-cyan-400 text-white'
-              : 'bg-[#090d14] border-slate-800 text-slate-300 hover:border-slate-700'
+              : 'bg-[#070b13] border-slate-800 text-slate-300 hover:border-slate-600'
           }`;
         });
       });
@@ -436,6 +529,21 @@ class NeonArenaApp {
       this.wsClient.createRoom(this.playerName, buildConfig());
     });
 
+    document.getElementById('btn-about')!.addEventListener('click', () => {
+      this.audio.unlock();
+      this.setAboutOpen(true);
+    });
+
+    document.getElementById('btn-about-back')!.addEventListener('click', () => {
+      this.setAboutOpen(false);
+    });
+
+    this.aboutOverlayEl.addEventListener('click', (e) => {
+      if (e.target === this.aboutOverlayEl) {
+        this.setAboutOpen(false);
+      }
+    });
+
     document.getElementById('btn-join-code')!.addEventListener('click', () => {
       this.audio.unlock();
       if (!this.joinCodeInput) {
@@ -452,27 +560,58 @@ class NeonArenaApp {
       this.wsClient.listRooms();
     });
 
-    const toggleAudio = () => {
-      const muted = this.audio.toggleMute();
-      document.getElementById('btn-mute-menu')!.textContent = muted ? 'Audio Off' : 'Audio On';
-      document.getElementById('btn-mute-game')!.textContent = muted ? 'Unmute' : 'Mute';
-    };
-    document.getElementById('btn-mute-menu')!.addEventListener('click', toggleAudio);
-    document.getElementById('btn-mute-game')!.addEventListener('click', toggleAudio);
+    document.getElementById('btn-mute-menu')!.addEventListener('click', () => this.toggleAudioMute());
+    document.getElementById('btn-mute-game')!.addEventListener('click', () => this.toggleAudioMute());
 
     document.getElementById('btn-scores-touch')!.addEventListener('click', () => {
+      if (this.isPaused) this.setPaused(false);
       this.touchScoreboardToggle = !this.touchScoreboardToggle;
     });
 
-    document.getElementById('btn-leave-room')!.addEventListener('click', () => {
-      this.activeTransport?.leaveRoom();
-      this.activeTransport = null;
-      this.latestSnapshot = null;
-      this.renderer.clearDeathCam();
-      this.touchScoreboardToggle = false;
-      this.setScreen('menu');
-      this.wsClient.listRooms();
+    document.getElementById('btn-pause-game')!.addEventListener('click', () => {
+      if (this.latestSnapshot?.phase === 'playing') {
+        this.setPaused(!this.isPaused);
+      }
     });
+
+    document.getElementById('btn-leave-room')!.addEventListener('click', () => {
+      this.leaveRoomToMenu();
+    });
+  }
+
+  private toggleAudioMute(): void {
+    const muted = this.audio.toggleMute();
+    const menuBtn = document.getElementById('btn-mute-menu');
+    const gameBtn = document.getElementById('btn-mute-game');
+    if (menuBtn) menuBtn.textContent = muted ? 'Audio Off' : 'Audio On';
+    if (gameBtn) gameBtn.textContent = muted ? 'Unmute' : 'Mute';
+    this.lastHudKeys['pause'] = '';
+  }
+
+  private setPaused(paused: boolean): void {
+    this.isPaused = paused;
+    if (paused) {
+      this.touchScoreboardToggle = false;
+      this.input.resetAll();
+      this.lastHudKeys['pause'] = '';
+    }
+    this.updateTouchVisibility();
+  }
+
+  private leaveRoomToMenu(): void {
+    this.setPaused(false);
+    this.activeTransport?.leaveRoom();
+    this.activeTransport = null;
+    this.latestSnapshot = null;
+    this.renderer.clearDeathCam();
+    this.touchScoreboardToggle = false;
+    this.input.resetAll();
+    this.setScreen('menu');
+    this.wsClient.listRooms();
+  }
+
+  private setAboutOpen(open: boolean): void {
+    this.aboutOverlayEl.classList.toggle('hidden', !open);
   }
 
   private setScreen(screen: 'menu' | 'room'): void {
@@ -482,6 +621,7 @@ class NeonArenaApp {
       this.gameEl.classList.add('hidden');
       this.gameEl.classList.remove('flex');
     } else {
+      this.setAboutOpen(false);
       this.menuEl.classList.add('hidden');
       this.gameEl.classList.remove('hidden');
       this.gameEl.classList.add('flex');
@@ -490,11 +630,59 @@ class NeonArenaApp {
   }
 
   private updateTouchVisibility(): void {
-    if (this.input.isTouchDevice && this.screen === 'room') {
+    if (this.input.isTouchDevice && this.screen === 'room' && !this.isPaused) {
       this.touchControlsEl.classList.remove('hidden');
     } else {
       this.touchControlsEl.classList.add('hidden');
     }
+  }
+
+  private renderMapPreview(): void {
+    const map = MAPS[this.selectedMap];
+    const wallsSvg = map.walls
+      .map((w) => {
+        const fill = w.kind === 'crate' ? '#1e293b' : w.kind === 'pillar' ? '#17253b' : '#0f172a';
+        const stroke = w.kind === 'crate' ? '#f59e0b' : map.themeColor;
+        const opacity = w.kind === 'crate' ? '0.65' : '0.75';
+        return `<rect x="${w.x}" y="${w.y}" width="${w.w}" height="${w.h}" fill="${fill}" stroke="${stroke}" stroke-opacity="${opacity}" stroke-width="6" />`;
+      })
+      .join('');
+    const hazardsSvg = map.hazards
+      .map(
+        (h) =>
+          `<line x1="${h.x1 + h.w / 2}" y1="${h.y1 + h.h / 2}" x2="${h.x2 + h.w / 2}" y2="${h.y2 + h.h / 2}" stroke="#fb7185" stroke-width="8" stroke-dasharray="14 10" stroke-opacity="0.7" />`
+      )
+      .join('');
+
+    this.mapPreviewEl.innerHTML = `
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <svg viewBox="0 0 ${map.width} ${map.height}" class="w-full sm:w-44 h-28 rounded border border-slate-800 bg-[#05080f] shrink-0" aria-label="${this.escapeHtml(map.name)} tactical layout">
+          <rect x="0" y="0" width="${map.width}" height="${map.height}" fill="#05080f" />
+          <g stroke="${map.themeColor}" stroke-opacity="0.12" stroke-width="3">
+            <line x1="320" y1="0" x2="320" y2="800" />
+            <line x1="640" y1="0" x2="640" y2="800" />
+            <line x1="960" y1="0" x2="960" y2="800" />
+            <line x1="0" y1="200" x2="1280" y2="200" />
+            <line x1="0" y1="400" x2="1280" y2="400" />
+            <line x1="0" y1="600" x2="1280" y2="600" />
+          </g>
+          ${hazardsSvg}
+          ${wallsSvg}
+          <circle cx="${map.flags.alpha.x}" cy="${map.flags.alpha.y}" r="18" fill="#22d3ee" fill-opacity="0.85" />
+          <circle cx="${map.flags.bravo.x}" cy="${map.flags.bravo.y}" r="18" fill="#fb7185" fill-opacity="0.85" />
+        </svg>
+        <div class="min-w-0 flex-1 space-y-1.5">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-xs shrink-0" style="background:${map.themeColor}"></span>
+            <span class="font-display font-bold text-sm text-white truncate">${this.escapeHtml(map.name)}</span>
+          </div>
+          <p class="text-xs text-slate-400 leading-relaxed">${this.escapeHtml(map.subtitle)}</p>
+          <div class="text-[11px] font-mono-tabular text-slate-400 pt-0.5">
+            ${map.pickups.length} Pickups · ${map.barrels.length} Barrels · ${map.hazards.length} Hazards
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private updateConnectionBadge(): void {
@@ -526,19 +714,19 @@ class NeonArenaApp {
 
   private renderRoomsList(): void {
     if (this.rooms.length === 0) {
-      this.roomsListEl.innerHTML = `<div class="text-slate-500">No active public rooms. Create one or launch Offline Bots.</div>`;
+      this.roomsListEl.innerHTML = `<div class="arcade-subpanel rounded-md p-3 text-slate-400">No active public rooms. Create one or play Offline Bots.</div>`;
       return;
     }
 
     this.roomsListEl.innerHTML = this.rooms
       .map(
         (r) => `
-      <div class="flex items-center justify-between gap-2 p-2.5 rounded bg-[#090d14] border border-slate-800">
+      <div class="arcade-subpanel flex items-center justify-between gap-2 p-2.5 rounded-md">
         <div class="min-w-0">
           <div class="text-white font-medium truncate">${this.escapeHtml(r.name)}</div>
           <div class="text-[11px] text-slate-400 font-mono-tabular">${r.code} · ${r.mode.toUpperCase()} · ${r.playerCount}/${r.maxPlayers} (+${r.botCount} bots)</div>
         </div>
-        <button data-join-code="${r.code}" class="join-room-btn px-3 py-1.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-medium cursor-pointer shrink-0">Join</button>
+        <button data-join-code="${r.code}" class="join-room-btn arcade-btn-secondary min-h-[38px] px-3.5 py-1.5 rounded-md text-xs font-display font-bold text-cyan-300 cursor-pointer shrink-0">Join</button>
       </div>
     `
       )
@@ -573,7 +761,7 @@ class NeonArenaApp {
     // Process authoritative events once per tick
     if (snapshot.tick > this.lastEventTick) {
       this.lastEventTick = snapshot.tick;
-      this.renderer.ingestEvents(snapshot.events, this.localPlayerId);
+      this.renderer.ingestEvents(snapshot.events, this.localPlayerId, snapshot.players);
       this.playEventSounds(snapshot);
     }
 
@@ -638,7 +826,22 @@ class NeonArenaApp {
         }
       } else if (ev.type === 'hit') {
         if (ev.attackerId === this.localPlayerId || ev.targetId === this.localPlayerId) {
-          this.audio.playHit(ev.shieldHit, Boolean(ev.shieldBreak));
+          this.audio.playHit(ev.shieldHit, Boolean(ev.shieldBreak), Boolean(ev.killed));
+        }
+      } else if (ev.type === 'death') {
+        const victim = snapshot.players.find((p) => p.id === ev.victimId);
+        const isBoss = victim?.botRole === 'boss';
+        if (!local) {
+          this.audio.playDeath(isBoss, 0.14);
+        } else {
+          const d = Math.hypot(ev.x - local.x, ev.y - local.y);
+          if (d < 360 || ev.killerId === this.localPlayerId || ev.victimId === this.localPlayerId) {
+            const vol =
+              ev.victimId === this.localPlayerId || ev.killerId === this.localPlayerId
+                ? 0.22
+                : Math.max(0.05, 0.18 * (1 - d / 360));
+            this.audio.playDeath(isBoss, vol);
+          }
         }
       } else if (ev.type === 'explosion') {
         this.audio.playExplosion();
@@ -681,17 +884,19 @@ class NeonArenaApp {
 
     // Update aim angle from current camera & predicted local player
     const local = this.predictedLocal ?? this.latestSnapshot.players.find((p) => p.id === this.localPlayerId);
-    if (local) {
+    if (local && !this.isPaused) {
       const screenX = local.x - this.renderer.camX;
       const screenY = local.y - this.renderer.camY;
       this.input.updateAimFromCamera(screenX, screenY);
     }
 
-    const frame = this.input.sampleFrame(this.clientTick);
+    const frame = this.isPaused
+      ? this.input.sampleIdleFrame(this.clientTick)
+      : this.input.sampleFrame(this.clientTick);
     this.activeTransport?.sendInput(frame);
 
     // Client-side prediction for local player
-    if (!this.isOfflineMode && this.predictedLocal && this.predictedLocal.alive) {
+    if (!this.isOfflineMode && !this.isPaused && this.predictedLocal && this.predictedLocal.alive) {
       const map = MAPS[this.latestSnapshot.mapId];
       const grid = this.getMapGrid(this.latestSnapshot.mapId);
       this.predictedLocal.aimAngle = frame.aimAngle;
@@ -760,7 +965,11 @@ class NeonArenaApp {
 
     const players = this.buildInterpolatedPlayers(nowMs);
     const showCrosshair =
-      snap.phase === 'playing' && !this.input.scoreboardHeld && !this.input.isTouchDevice;
+      snap.phase === 'playing' &&
+      !this.isPaused &&
+      !this.input.scoreboardHeld &&
+      !this.touchScoreboardToggle &&
+      !this.input.isTouchDevice;
 
     const renderRes = this.renderer.render(
       snap,
@@ -795,28 +1004,81 @@ class NeonArenaApp {
     const local = players.find((p) => p.id === this.localPlayerId);
     const map = MAPS[snap.mapId];
 
-    // Top bar
+    // Top Scoreboard & Match Clock
     const mins = Math.floor(snap.timeLeft / 60);
     const secs = String(snap.timeLeft % 60).padStart(2, '0');
-    const scorePart =
-      snap.mode === 'survival'
-        ? `<span class="text-cyan-400">WAVE ${snap.wave}</span><span>·</span><span>HOSTILES ${snap.waveEnemiesRemaining}</span>`
-        : snap.mode === 'ffa'
-        ? `<span class="text-cyan-400">${local?.kills ?? 0}</span><span class="text-slate-500">/ ${snap.scoreLimit}</span><span>·</span><span>${mins}:${secs}</span>`
-        : `<span class="text-cyan-400">A ${snap.teamScores.alpha}</span><span class="text-slate-500">:</span><span class="text-rose-400">B ${snap.teamScores.bravo}</span><span>·</span><span>${mins}:${secs}</span>`;
+    let topHtml = '';
 
-    const pingText = this.isOfflineMode ? 'LOCAL' : `${this.currentPing}ms`;
-    this.setCachedHtml(
-      'top',
-      this.hudTopEl,
-      `${scorePart}
-      <span class="hidden sm:inline text-slate-600">·</span>
-      <span class="hidden sm:inline text-slate-400">${map.name}</span>
-      <span class="hidden sm:inline text-slate-600">·</span>
-      <span class="text-slate-400">${snap.roomCode}</span>
-      <span class="text-slate-600">·</span>
-      <span class="text-emerald-400">${pingText}</span>`
-    );
+    if (snap.mode === 'survival') {
+      topHtml = `
+        <div class="flex items-center gap-2">
+          <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 font-display text-xs sm:text-sm font-bold text-cyan-300 tracking-wide">WAVE ${snap.wave}</span>
+          <span class="text-slate-600">|</span>
+          <div class="text-left leading-tight">
+            <div class="text-[9px] uppercase tracking-wider text-slate-400">Hostiles</div>
+            <div class="font-display text-xs sm:text-sm font-bold text-rose-400">${snap.waveEnemiesRemaining}</div>
+          </div>
+          <span class="text-slate-600">|</span>
+          <div class="text-left leading-tight">
+            <div class="text-[9px] uppercase tracking-wider text-slate-400">Score</div>
+            <div class="font-display text-xs sm:text-sm font-bold text-amber-300">${local?.score ?? 0}</div>
+          </div>
+        </div>`;
+    } else if (snap.mode === 'ffa') {
+      const ffaSorted = [...players]
+        .filter((p) => !p.botRole)
+        .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      const rankIdx = local ? ffaSorted.findIndex((p) => p.id === local.id) : -1;
+      const rank = rankIdx >= 0 ? `#${rankIdx + 1}` : '—';
+      const leaderKills = ffaSorted[0]?.kills ?? 0;
+      topHtml = `
+        <div class="flex items-center gap-2.5 sm:gap-3.5">
+          <span class="px-1.5 py-0.5 rounded ${rankIdx === 0 ? 'bg-amber-400/20 border-amber-400/50 text-amber-300' : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-300'} border font-display text-xs font-bold">${rank}</span>
+          <div class="leading-tight">
+            <span class="font-display text-base sm:text-lg font-bold text-cyan-300">${local?.kills ?? 0}</span>
+            <span class="text-[11px] text-slate-400"> / ${snap.scoreLimit}</span>
+          </div>
+          <span class="text-slate-600">|</span>
+          <span class="font-display text-xs sm:text-sm font-bold ${snap.timeLeft <= 30 ? 'text-rose-400' : 'text-white'}">${mins}:${secs}</span>
+          <span class="hidden sm:inline text-[10px] text-slate-400">LEAD ${leaderKills}</span>
+        </div>`;
+    } else {
+      const goalLabel = snap.mode === 'ctf' ? `CAP ${snap.scoreLimit}` : `TO ${snap.scoreLimit}`;
+      topHtml = `
+        <div class="flex items-center gap-2.5 sm:gap-4">
+          <div class="flex items-center gap-1.5">
+            <span class="hidden sm:inline text-[10px] font-bold tracking-wider text-cyan-400/80">ALPHA</span>
+            <span class="font-display text-base sm:text-xl font-bold text-cyan-300 leading-none">${snap.teamScores.alpha}</span>
+          </div>
+          <div class="flex flex-col items-center leading-tight px-1">
+            <span class="font-display text-xs sm:text-sm font-bold ${snap.timeLeft <= 30 ? 'text-rose-400' : 'text-white'}">${mins}:${secs}</span>
+            <span class="text-[9px] text-slate-400 tracking-wider">${goalLabel}</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="font-display text-base sm:text-xl font-bold text-rose-400 leading-none">${snap.teamScores.bravo}</span>
+            <span class="hidden sm:inline text-[10px] font-bold tracking-wider text-rose-400/80">BRAVO</span>
+          </div>
+        </div>`;
+    }
+
+    this.setCachedHtml('top', this.hudTopEl, topHtml);
+
+    const metaEl = document.getElementById('hud-meta');
+    if (metaEl) {
+      const pingText = this.isOfflineMode ? 'OFFLINE' : `${this.currentPing}ms`;
+      const pingColor = this.isOfflineMode
+        ? 'text-slate-300'
+        : this.currentPing < 80
+        ? 'text-emerald-400'
+        : this.currentPing < 150
+        ? 'text-amber-300'
+        : 'text-rose-400';
+      this.setCachedHtml(
+        'meta',
+        metaEl,
+        `<span class="text-slate-300">${map.name}</span><span class="text-slate-600">·</span><span>${snap.roomCode}</span><span class="text-slate-600">·</span><span class="${pingColor}">${pingText}</span>`
+      );
+    }
 
     // Boss bar
     const boss = players.find((p) => p.botRole === 'boss' && p.alive);
@@ -827,63 +1089,139 @@ class NeonArenaApp {
       this.setCachedHtml(
         'boss',
         this.bossBarEl,
-        `<div class="flex justify-between text-[10px] font-mono-tabular text-rose-300 mb-1">
-          <span class="font-bold">${this.escapeHtml(boss.name)}</span>
-          <span>SHD ${Math.ceil(boss.shield)} · HP ${Math.ceil(boss.hp)}</span>
+        `<div class="flex justify-between items-center text-[10px] font-mono-tabular mb-1">
+          <span class="font-display font-bold tracking-wide text-amber-300">★ ${this.escapeHtml(boss.name)}</span>
+          <span class="text-slate-300"><span class="text-cyan-300">${Math.ceil(boss.shield)}</span> / <span class="text-rose-400">${Math.ceil(boss.hp)}</span></span>
         </div>
-        <div class="w-full h-1.5 bg-slate-800 rounded overflow-hidden mb-0.5">
-          <div class="h-full bg-cyan-400" style="width:${shPct}%"></div>
+        <div class="w-full h-1.5 bg-slate-800/90 rounded-sm overflow-hidden mb-1">
+          <div class="h-full bg-cyan-400 transition-[width] duration-75" style="width:${shPct}%"></div>
         </div>
-        <div class="w-full h-2 bg-slate-800 rounded overflow-hidden">
-          <div class="h-full bg-rose-500" style="width:${hpPct}%"></div>
+        <div class="w-full h-2 bg-slate-800/90 rounded-sm overflow-hidden hud-bar-ticks">
+          <div class="h-full bg-rose-500 transition-[width] duration-75" style="width:${hpPct}%"></div>
         </div>`
       );
     } else {
       this.bossBarEl.classList.add('hidden');
     }
 
-    // Vitals & weapons
+    // Bottom-Left Vitals (Shield, Health, Frags, Score)
     if (local) {
+      const shVal = Math.ceil(local.shield);
+      const hpVal = Math.ceil(local.hp);
       const shPct = Math.min(100, Math.round((local.shield / Math.max(1, local.maxShield)) * 100));
-      const overPct =
-        local.shield > local.maxShield
-          ? Math.round(((local.shield - local.maxShield) / 75) * 100)
-          : 0;
-      const hpPct = Math.round((local.hp / local.maxHp) * 100);
-      const grenades = '● '.repeat(local.grenades) + '○ '.repeat(Math.max(0, MAX_GRENADES - local.grenades));
+      const isOver = local.shield > local.maxShield;
+      const overPct = isOver ? Math.min(100, Math.round(((local.shield - local.maxShield) / 75) * 100)) : 0;
+      const hpPct = Math.max(0, Math.min(100, Math.round((local.hp / local.maxHp) * 100)));
+      const lowHp = local.alive && local.hp <= 35;
+      const recharging = local.alive && local.lastDamagedTimer >= 3.0 && local.shield < local.maxShield;
+
+      this.hudVitalsEl.classList.toggle('border-rose-500/80', lowHp);
+      this.hudVitalsEl.classList.toggle('border-slate-700/80', !lowHp);
+
+      const shieldBadge = isOver
+        ? '<span class="text-[9px] px-1 rounded bg-amber-400/20 text-amber-300 font-bold">OVER</span>'
+        : recharging
+        ? '<span class="text-[9px] px-1 rounded bg-cyan-400/20 text-cyan-300 font-bold">RECHARGING</span>'
+        : shVal === 0
+        ? '<span class="text-[9px] px-1 rounded bg-rose-500/20 text-rose-300 font-bold">DEPLETED</span>'
+        : '';
+
+      const fragPips = Array.from({ length: MAX_GRENADES }, (_, i) =>
+        i < local.grenades
+          ? '<span class="inline-block w-2 h-2.5 rounded-[2px] bg-amber-400 border border-amber-200/80"></span>'
+          : '<span class="inline-block w-2 h-2.5 rounded-[2px] bg-slate-800 border border-slate-700"></span>'
+      ).join('');
 
       this.setCachedHtml(
         'vitals',
         this.hudVitalsEl,
-        `<div class="flex justify-between text-[11px] font-mono-tabular">
-          <span class="text-cyan-300">SHD ${Math.ceil(local.shield)}</span>
-          <span class="text-amber-300">FRAG ${grenades.trim()}</span>
+        `<div>
+          <div class="flex items-baseline justify-between gap-2 mb-0.5">
+            <div class="flex items-baseline gap-1.5">
+              <span class="text-[10px] font-mono-tabular uppercase tracking-wider text-cyan-400/80">SHD</span>
+              <span class="font-display text-base sm:text-lg font-bold leading-none ${isOver ? 'text-amber-300' : shVal === 0 ? 'text-slate-500' : 'text-cyan-300'}">${shVal}</span>
+              ${shieldBadge}
+            </div>
+            <div class="flex items-center gap-1" title="Frag Grenades">
+              <span class="text-[9px] font-mono-tabular text-amber-300/80 mr-0.5">FRAG</span>
+              ${fragPips}
+            </div>
+          </div>
+          <div class="w-full h-2.5 bg-slate-900 rounded-sm overflow-hidden relative border border-slate-800 hud-bar-ticks">
+            <div class="h-full bg-cyan-400 transition-[width] duration-75" style="width:${shPct}%"></div>
+            ${overPct > 0 ? `<div class="absolute inset-y-0 left-0 bg-amber-300/90" style="width:${overPct}%"></div>` : ''}
+          </div>
         </div>
-        <div class="w-full h-2 bg-slate-800 rounded overflow-hidden relative">
-          <div class="h-full bg-cyan-400" style="width:${shPct}%"></div>
-          ${overPct > 0 ? `<div class="absolute inset-y-0 left-0 bg-amber-300/80" style="width:${overPct}%"></div>` : ''}
-        </div>
-        <div class="flex justify-between text-[11px] font-mono-tabular">
-          <span class="text-rose-300">HP ${Math.ceil(local.hp)}</span>
-          ${local.speedBoostTimer > 0 ? `<span class="text-amber-300">BOOST ${local.speedBoostTimer.toFixed(1)}s</span>` : `<span class="text-slate-500">K ${local.kills} / D ${local.deaths}</span>`}
-        </div>
-        <div class="w-full h-2 bg-slate-800 rounded overflow-hidden">
-          <div class="h-full bg-rose-500" style="width:${hpPct}%"></div>
+        <div>
+          <div class="flex items-baseline justify-between gap-2 mb-0.5">
+            <div class="flex items-baseline gap-1.5">
+              <span class="text-[10px] font-mono-tabular uppercase tracking-wider text-rose-400/80">HP</span>
+              <span class="font-display text-base sm:text-lg font-bold leading-none ${lowHp ? 'text-rose-400 animate-pulse' : 'text-white'}">${hpVal}</span>
+            </div>
+            ${
+              local.speedBoostTimer > 0
+                ? `<span class="text-[10px] font-mono-tabular font-bold text-amber-300">BOOST ${local.speedBoostTimer.toFixed(1)}s</span>`
+                : `<span class="text-[10px] font-mono-tabular text-slate-400">K <span class="text-white">${local.kills}</span> · D <span class="text-slate-300">${local.deaths}</span> · <span class="text-amber-300">${local.score}</span></span>`
+            }
+          </div>
+          <div class="w-full h-2.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800 hud-bar-ticks">
+            <div class="h-full ${lowHp ? 'bg-rose-400' : 'bg-rose-500'} transition-[width] duration-75" style="width:${hpPct}%"></div>
+          </div>
         </div>`
       );
 
+      // Bottom-Right Active Weapon & Ammo Readout
       const active = local.weapons[local.activeSlot];
       const alt = local.weapons[local.activeSlot === 0 ? 1 : 0];
       const activeCfg = WEAPONS[active.id];
       const altCfg = WEAPONS[alt.id];
+      this.hudWeaponsEl.style.borderRightColor = activeCfg.color;
+
+      const isReloading = local.reloadTimer > 0;
+      const reloadPct = isReloading
+        ? Math.max(0, Math.min(100, Math.round((1 - local.reloadTimer / activeCfg.reloadTime) * 100)))
+        : 0;
+      const magPct = Math.round((active.mag / Math.max(1, activeCfg.magSize)) * 100);
+      const lowMag = active.mag > 0 && active.mag <= Math.ceil(activeCfg.magSize * 0.25);
+
+      const ammoBarHtml = isReloading
+        ? `<div class="w-full h-1.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800 my-1">
+             <div class="h-full bg-amber-400 transition-[width] duration-75" style="width:${reloadPct}%"></div>
+           </div>`
+        : activeCfg.magSize <= 12
+        ? `<div class="flex justify-end gap-0.5 my-1">
+             ${Array.from({ length: activeCfg.magSize }, (_, i) => {
+               const filled = i < active.mag;
+               return `<span class="h-1.5 flex-1 max-w-[10px] rounded-[1px]" style="background:${filled ? activeCfg.color : '#1e293b'}"></span>`;
+             }).join('')}
+           </div>`
+        : `<div class="w-full h-1.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800 my-1">
+             <div class="h-full transition-[width] duration-75" style="width:${magPct}%;background:${active.mag === 0 ? '#f43f5e' : lowMag ? '#fbbf24' : activeCfg.color}"></div>
+           </div>`;
+
       this.setCachedHtml(
         'weapons',
         this.hudWeaponsEl,
-        `<div class="font-display font-bold text-xs sm:text-sm text-white">${activeCfg.name}</div>
-        <div class="font-mono-tabular text-base sm:text-lg font-bold ${active.mag === 0 ? 'text-rose-400' : 'text-cyan-300'}">
-          ${local.reloadTimer > 0 ? 'RELOADING...' : `${active.mag} <span class="text-xs text-slate-400">/ ${active.reserve}</span>`}
+        `<div class="flex items-center justify-end gap-1.5">
+          <span class="font-display font-bold text-xs sm:text-sm tracking-wide text-white">${activeCfg.name}</span>
+          <span class="w-2 h-2 rounded-xs shrink-0" style="background:${activeCfg.color}"></span>
         </div>
-        <div class="text-[10px] sm:text-[11px] text-slate-400 font-mono-tabular">[Q] ${altCfg.shortName} (${alt.mag}/${alt.reserve})</div>`
+        <div class="flex items-baseline justify-end gap-1.5 mt-0.5">
+          ${
+            isReloading
+              ? `<span class="font-display text-sm sm:text-base font-bold tracking-wider text-amber-300">RELOADING</span>
+                 <span class="text-xs font-mono-tabular text-slate-400">${local.reloadTimer.toFixed(1)}s</span>`
+              : `<span class="font-display text-xl sm:text-2xl font-bold leading-none font-mono-tabular ${active.mag === 0 ? 'text-rose-400' : lowMag ? 'text-amber-300' : 'text-white'}">${active.mag}</span>
+                 <span class="text-xs font-mono-tabular text-slate-400">/ ${active.reserve}</span>`
+          }
+        </div>
+        ${ammoBarHtml}
+        <div class="flex items-center justify-end gap-1.5 text-[10px] sm:text-[11px] text-slate-400 font-mono-tabular">
+          <span class="px-1 rounded bg-slate-800/90 text-slate-300">Q</span>
+          <span>${altCfg.shortName}</span>
+          <span class="text-slate-300">${alt.mag}/${alt.reserve}</span>
+          <span class="w-1.5 h-1.5 rounded-full" style="background:${altCfg.color}"></span>
+        </div>`
       );
 
       if (!local.alive && snap.phase === 'playing' && local.deathCamTimer <= 0) {
@@ -897,22 +1235,99 @@ class NeonArenaApp {
       }
     }
 
-    // Kill feed
+    // Kill feed (highlight kills/deaths involving local player)
+    const localName = local?.name;
     this.setCachedHtml(
       'killfeed',
       this.killFeedEl,
       snap.killFeed
         .slice(0, 4)
-        .map(
-          (k) => `
-        <div class="px-2 py-0.5 rounded bg-[#090d14]/80 border border-slate-800 text-slate-300">
-          <span class="${k.killerTeam === 2 ? 'text-rose-400' : 'text-cyan-300'}">${this.escapeHtml(k.killerName)}</span>
+        .map((k) => {
+          const involvesLocal =
+            localName && (k.killerName === localName || k.victimName === localName);
+          return `
+        <div class="px-2 py-0.5 rounded hud-panel border ${involvesLocal ? 'border-cyan-400/50' : 'border-slate-800'} text-slate-300">
+          <span class="${k.killerTeam === 2 ? 'text-rose-400' : 'text-cyan-300'} font-medium">${this.escapeHtml(k.killerName)}</span>
           <span class="text-slate-500 mx-1">[${k.weapon}]</span>
-          <span class="${k.victimTeam === 2 ? 'text-rose-400' : 'text-cyan-300'}">${this.escapeHtml(k.victimName)}</span>
-        </div>`
-        )
+          <span class="${k.victimTeam === 2 ? 'text-rose-400' : 'text-cyan-300'} font-medium">${this.escapeHtml(k.victimName)}</span>
+        </div>`;
+        })
         .join('')
     );
+
+    // Pause overlay (only active during playing phase)
+    if (snap.phase !== 'playing' && this.isPaused) {
+      this.setPaused(false);
+    }
+
+    if (this.isPaused && snap.phase === 'playing') {
+      this.pauseOverlayEl.classList.remove('hidden');
+      const card = document.getElementById('pause-card')!;
+      const pingText = this.isOfflineMode ? 'Offline Bots' : `${this.currentPing}ms`;
+      const pauseHtml = `
+        <div class="flex items-start justify-between gap-3 border-b border-slate-800/90 pb-3">
+          <div>
+            <div class="text-[11px] font-mono-tabular text-cyan-300/80 uppercase tracking-wider">Tactical Pause</div>
+            <h2 class="font-display text-2xl font-bold text-white tracking-wide mt-0.5">MATCH PAUSED</h2>
+            <div class="text-xs text-slate-400 mt-1">${MODE_LABELS[snap.mode].label} · ${map.name} · ${snap.roomCode}</div>
+          </div>
+          <span class="text-xs font-mono-tabular text-slate-400 pt-1">${pingText}</span>
+        </div>
+
+        <div class="space-y-2.5">
+          <button id="btn-resume-match" class="arcade-btn-primary w-full min-h-[46px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer flex items-center justify-center gap-2">
+            <span>Resume Match</span>
+            <span class="hidden sm:inline text-xs font-mono-tabular opacity-75">(Esc)</span>
+          </button>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <button id="btn-pause-mute" class="arcade-btn-secondary min-h-[44px] px-3 py-2 rounded-md text-xs sm:text-sm font-display font-bold cursor-pointer whitespace-nowrap">
+              ${this.audio.muted ? 'Audio: Off' : 'Audio: On'}
+            </button>
+            <button id="btn-pause-scores" class="arcade-btn-secondary min-h-[44px] px-3 py-2 rounded-md text-xs sm:text-sm font-display font-bold cursor-pointer whitespace-nowrap">
+              Scoreboard
+            </button>
+          </div>
+        </div>
+
+        <div class="arcade-subpanel rounded-md p-3 space-y-2">
+          <div class="text-xs font-display font-bold text-slate-200">Quick Controls</div>
+          <div class="grid grid-cols-2 gap-y-1.5 gap-x-3 text-[11px] text-slate-300">
+            <div><span class="font-mono-tabular text-cyan-300">WASD</span> Move</div>
+            <div><span class="font-mono-tabular text-cyan-300">LMB</span> Aim & Fire</div>
+            <div><span class="font-mono-tabular text-cyan-300">Q / Wheel</span> Swap</div>
+            <div><span class="font-mono-tabular text-cyan-300">R</span> Reload</div>
+            <div><span class="font-mono-tabular text-cyan-300">G</span> Frag Grenade</div>
+            <div><span class="font-mono-tabular text-cyan-300">F / RMB</span> Melee</div>
+          </div>
+        </div>
+
+        <div class="pt-1 border-t border-slate-800/90 flex items-center justify-between gap-3">
+          <span class="text-[11px] text-slate-500">${this.isOfflineMode ? 'Local match stays live behind menu' : 'Online match stays live in background'}</span>
+          <button id="btn-pause-leave" class="arcade-btn-danger min-h-[42px] px-4 py-2 rounded-md text-xs sm:text-sm font-display font-bold cursor-pointer whitespace-nowrap shrink-0">
+            Leave Match
+          </button>
+        </div>`;
+
+      if (this.setCachedHtml('pause', card, pauseHtml)) {
+        document.getElementById('btn-resume-match')!.addEventListener('click', () => {
+          this.setPaused(false);
+        });
+        document.getElementById('btn-pause-mute')!.addEventListener('click', () => {
+          this.toggleAudioMute();
+        });
+        document.getElementById('btn-pause-scores')!.addEventListener('click', () => {
+          this.setPaused(false);
+          this.touchScoreboardToggle = true;
+        });
+        document.getElementById('btn-pause-leave')!.addEventListener('click', () => {
+          this.leaveRoomToMenu();
+        });
+      }
+    } else {
+      this.pauseOverlayEl.classList.add('hidden');
+      this.lastHudKeys['pause'] = '';
+    }
 
     // Lobby overlay (only re-bind when content changes!)
     if (snap.phase === 'lobby') {
@@ -921,36 +1336,44 @@ class NeonArenaApp {
       const bots = players.filter((p) => p.isBot);
       const teamBtns =
         snap.mode === 'tdm' || snap.mode === 'ctf'
-          ? `<div class="flex gap-2">
-          <button id="btn-team-1" class="flex-1 py-2 rounded border border-cyan-500/50 bg-cyan-500/10 text-cyan-300 text-xs font-bold cursor-pointer">Join Alpha (Cyan)</button>
-          <button id="btn-team-2" class="flex-1 py-2 rounded border border-rose-500/50 bg-rose-500/10 text-rose-300 text-xs font-bold cursor-pointer">Join Bravo (Crimson)</button>
+          ? `<div class="grid grid-cols-2 gap-2.5">
+          <button id="btn-team-1" class="min-h-[42px] py-2 px-3 rounded-md border border-cyan-400/50 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 font-display text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap transition-colors">Join Alpha</button>
+          <button id="btn-team-2" class="min-h-[42px] py-2 px-3 rounded-md border border-rose-400/50 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 font-display text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap transition-colors">Join Bravo</button>
         </div>`
           : '';
 
       const card = document.getElementById('lobby-card')!;
       const lobbyHtml = `
-        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/90 pb-3">
           <div>
-            <div class="font-display text-xl font-bold text-white">Room ${snap.roomCode}</div>
-            <div class="text-xs text-slate-400">${MODE_LABELS[snap.mode].label} · ${map.name}</div>
+            <div class="text-[11px] font-mono-tabular text-cyan-300/80 uppercase tracking-wider">Pre-Match Staging</div>
+            <h2 class="font-display text-2xl font-bold text-white tracking-wide mt-0.5">ROOM ${snap.roomCode}</h2>
+            <div class="text-xs text-slate-400 mt-0.5">${MODE_LABELS[snap.mode].label} · ${map.name}</div>
           </div>
-          <div class="text-xs font-mono-tabular text-cyan-300">${humans.length} Human · ${bots.length} Bots</div>
+          <div class="text-xs font-mono-tabular text-cyan-300 pt-1">${humans.length} Human · ${bots.length} Bots</div>
         </div>
-        <div class="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+        <div class="arcade-scroll space-y-1.5 max-h-48 overflow-y-auto text-xs pr-0.5">
           ${players
             .map(
               (p) => `
-            <div class="flex justify-between px-3 py-1.5 rounded bg-[#090d14] border border-slate-800">
-              <span class="${p.team === 2 ? 'text-rose-300' : 'text-cyan-300'} font-medium">${this.escapeHtml(p.name)} ${p.isBot ? '(BOT)' : ''}</span>
-              <span class="text-slate-400 font-mono-tabular">${p.team === 1 ? 'ALPHA' : p.team === 2 ? 'BRAVO' : 'FFA'}</span>
+            <div class="arcade-subpanel flex items-center justify-between px-3 py-2 rounded-md ${p.id === this.localPlayerId ? 'border-cyan-400/50' : ''}">
+              <span class="${p.team === 2 ? 'text-rose-300' : 'text-cyan-300'} font-medium truncate">
+                ${this.escapeHtml(p.name)} ${p.isBot ? '<span class="text-slate-500 font-mono-tabular">(BOT)</span>' : p.id === this.localPlayerId ? '<span class="text-cyan-400 font-mono-tabular">(YOU)</span>' : ''}
+              </span>
+              <span class="text-slate-400 font-mono-tabular shrink-0">${p.team === 1 ? 'ALPHA' : p.team === 2 ? 'BRAVO' : 'FFA'}</span>
             </div>`
             )
             .join('')}
         </div>
         ${teamBtns}
-        <button id="btn-start-match" class="w-full py-2.5 rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm tracking-wide cursor-pointer">
-          Start Match
-        </button>`;
+        <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
+          <button id="btn-start-match" class="arcade-btn-primary flex-1 min-h-[46px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
+            Start Match
+          </button>
+          <button id="btn-lobby-leave" class="arcade-btn-secondary min-h-[46px] px-4 py-2.5 rounded-md font-display font-bold text-sm cursor-pointer whitespace-nowrap">
+            Leave
+          </button>
+        </div>`;
 
       if (this.setCachedHtml('lobby', card, lobbyHtml)) {
         document.getElementById('btn-start-match')!.addEventListener('click', () => {
@@ -963,6 +1386,9 @@ class NeonArenaApp {
         document.getElementById('btn-team-2')?.addEventListener('click', () => {
           this.activeTransport?.switchTeam(2);
         });
+        document.getElementById('btn-lobby-leave')!.addEventListener('click', () => {
+          this.leaveRoomToMenu();
+        });
       }
     } else {
       this.lobbyOverlayEl.classList.add('hidden');
@@ -972,39 +1398,87 @@ class NeonArenaApp {
     // Match End overlay (only re-bind when content changes!)
     if (snap.phase === 'ended') {
       this.endOverlayEl.classList.remove('hidden');
-      const sorted = [...players].filter((p) => !p.botRole).sort((a, b) => b.score - a.score);
+      const sorted = [...players].filter((p) => !p.botRole).sort((a, b) => b.score - a.score || b.kills - a.kills);
+      const localRankIdx = local ? sorted.findIndex((p) => p.id === local.id) : -1;
+      const localRank = localRankIdx >= 0 ? `#${localRankIdx + 1}` : '—';
+      const winnerUpper = (snap.winnerText || 'GAME OVER').toUpperCase();
+      const isAlphaWin = winnerUpper.includes('ALPHA');
+      const isBravoWin = winnerUpper.includes('BRAVO');
+      const isLocalVictory =
+        snap.mode === 'tdm' || snap.mode === 'ctf'
+          ? (local?.team === 1 && isAlphaWin) || (local?.team === 2 && isBravoWin)
+          : snap.mode === 'survival'
+          ? !winnerUpper.includes('OVERRUN') && !winnerUpper.includes('DEFEAT')
+          : localRankIdx === 0;
+      const headlineClass = isLocalVictory
+        ? 'text-cyan-300'
+        : isBravoWin || winnerUpper.includes('OVERRUN')
+        ? 'text-rose-400'
+        : 'text-amber-300';
+
       const card = document.getElementById('end-card')!;
       const endHtml = `
-        <div class="text-center space-y-1 border-b border-slate-800 pb-3">
-          <div class="text-xs text-slate-400 font-mono-tabular">MATCH COMPLETE</div>
-          <div class="font-display text-2xl font-bold text-cyan-300">${this.escapeHtml(snap.winnerText || 'GAME OVER')}</div>
+        <div class="text-center space-y-1 border-b border-slate-800/90 pb-3.5">
+          <div class="text-[11px] text-slate-400 font-mono-tabular uppercase tracking-wider">
+            Match Complete · ${MODE_LABELS[snap.mode].label} · ${map.name}
+          </div>
+          <h2 class="font-display text-2xl sm:text-3xl font-bold tracking-wide ${headlineClass}">
+            ${this.escapeHtml(snap.winnerText || 'GAME OVER')}
+          </h2>
         </div>
-        <div class="space-y-1 max-h-52 overflow-y-auto text-xs font-mono-tabular">
+
+        ${
+          local
+            ? `<div class="arcade-subpanel rounded-md px-3 py-2.5 grid grid-cols-4 gap-2 text-center font-mono-tabular">
+                <div>
+                  <div class="text-[10px] text-slate-400 uppercase">Place</div>
+                  <div class="font-display text-base font-bold text-cyan-300">${localRank}</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-slate-400 uppercase">Kills</div>
+                  <div class="font-display text-base font-bold text-white">${local.kills}</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-slate-400 uppercase">Deaths</div>
+                  <div class="font-display text-base font-bold text-slate-300">${local.deaths}</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-slate-400 uppercase">Score</div>
+                  <div class="font-display text-base font-bold text-amber-300">${local.score}</div>
+                </div>
+              </div>`
+            : ''
+        }
+
+        <div class="arcade-scroll space-y-1.5 max-h-52 overflow-y-auto text-xs font-mono-tabular pr-0.5">
           ${sorted
             .slice(0, 8)
             .map(
-              (p) => `
-            <div class="flex justify-between px-3 py-1.5 rounded bg-[#090d14]">
-              <span class="${p.team === 2 ? 'text-rose-300' : 'text-cyan-300'}">${this.escapeHtml(p.name)}</span>
-              <span class="text-slate-300">${p.kills}K / ${p.deaths}D · ${p.score} PTS</span>
+              (p, idx) => `
+            <div class="arcade-subpanel flex items-center justify-between gap-2 px-3 py-2 rounded-md ${p.id === this.localPlayerId ? 'border-cyan-400/60 bg-cyan-500/10' : ''}">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-5 text-slate-500">#${idx + 1}</span>
+                <span class="${p.team === 2 ? 'text-rose-300' : 'text-cyan-300'} font-medium truncate">${this.escapeHtml(p.name)}</span>
+                ${p.isBot ? '<span class="text-slate-500 text-[10px]">BOT</span>' : ''}
+              </div>
+              <span class="text-slate-300 shrink-0">${p.kills}K / ${p.deaths}D · <span class="text-amber-300">${p.score}</span></span>
             </div>`
             )
             .join('')}
         </div>
-        <div class="flex gap-3">
-          <button id="btn-play-again" class="flex-1 py-2.5 rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm cursor-pointer">Play Again</button>
-          <button id="btn-exit-end" class="flex-1 py-2.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-display font-bold text-sm cursor-pointer">Main Menu</button>
+
+        <div class="flex flex-col sm:flex-row gap-3 pt-1">
+          <button id="btn-play-again" class="arcade-btn-primary flex-1 min-h-[46px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">Play Again</button>
+          <button id="btn-exit-end" class="arcade-btn-secondary flex-1 min-h-[46px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">Main Menu</button>
         </div>`;
 
       if (this.setCachedHtml('end', card, endHtml)) {
         document.getElementById('btn-play-again')!.addEventListener('click', () => {
+          this.audio.unlock();
           this.activeTransport?.restartMatch();
         });
         document.getElementById('btn-exit-end')!.addEventListener('click', () => {
-          this.activeTransport?.leaveRoom();
-          this.activeTransport = null;
-          this.latestSnapshot = null;
-          this.setScreen('menu');
+          this.leaveRoomToMenu();
         });
       }
     } else {
@@ -1013,7 +1487,10 @@ class NeonArenaApp {
     }
 
     // Tab Scoreboard
-    const showScores = (this.input.scoreboardHeld || this.touchScoreboardToggle) && snap.phase === 'playing';
+    const showScores =
+      (this.input.scoreboardHeld || this.touchScoreboardToggle) &&
+      snap.phase === 'playing' &&
+      !this.isPaused;
     if (showScores) {
       this.scoreboardEl.classList.remove('hidden');
       const rows = [...players]
@@ -1022,34 +1499,34 @@ class NeonArenaApp {
       this.setCachedHtml(
         'scoreboard',
         document.getElementById('scoreboard-card')!,
-        `<div class="flex justify-between items-center pb-3 border-b border-slate-800">
-          <div class="font-display text-lg font-bold text-white">${MODE_LABELS[snap.mode].label} · ${map.name}</div>
+        `<div class="flex flex-wrap justify-between items-center gap-2 pb-3 border-b border-slate-800/90">
+          <div class="font-display text-base sm:text-lg font-bold text-white">${MODE_LABELS[snap.mode].label} · ${map.name}</div>
           <div class="text-xs font-mono-tabular text-slate-400">ROOM ${snap.roomCode}</div>
         </div>
         <table class="w-full text-left text-xs font-mono-tabular mt-3">
           <thead>
             <tr class="text-slate-400 border-b border-slate-800">
-              <th class="py-1.5">Player</th>
-              <th class="py-1.5">Team</th>
-              <th class="py-1.5 text-right">K</th>
-              <th class="py-1.5 text-right">D</th>
-              <th class="py-1.5 text-right">CAP</th>
-              <th class="py-1.5 text-right">SCORE</th>
-              <th class="py-1.5 text-right">PING</th>
+              <th class="py-1.5 pr-2">Player</th>
+              <th class="py-1.5 pr-2">Team</th>
+              <th class="py-1.5 text-right px-1.5">K</th>
+              <th class="py-1.5 text-right px-1.5">D</th>
+              <th class="py-1.5 text-right px-1.5">CAP</th>
+              <th class="py-1.5 text-right px-1.5">SCORE</th>
+              <th class="py-1.5 text-right pl-1.5">PING</th>
             </tr>
           </thead>
           <tbody>
             ${rows
               .map(
                 (p) => `
-              <tr class="border-b border-slate-800/60 ${p.id === this.localPlayerId ? 'bg-cyan-500/10' : ''}">
-                <td class="py-1.5 text-white">${this.escapeHtml(p.name)} ${p.isBot ? '<span class="text-slate-500">(BOT)</span>' : ''}</td>
-                <td class="py-1.5 ${p.team === 2 ? 'text-rose-400' : 'text-cyan-400'}">${p.team === 1 ? 'ALPHA' : p.team === 2 ? 'BRAVO' : 'FFA'}</td>
-                <td class="py-1.5 text-right">${p.kills}</td>
-                <td class="py-1.5 text-right">${p.deaths}</td>
-                <td class="py-1.5 text-right">${p.captures}</td>
-                <td class="py-1.5 text-right text-amber-300">${p.score}</td>
-                <td class="py-1.5 text-right text-slate-400">${p.isBot ? '—' : `${p.ping}ms`}</td>
+              <tr class="border-b border-slate-800/60 ${p.id === this.localPlayerId ? 'bg-cyan-500/12' : ''}">
+                <td class="py-1.5 pr-2 text-white">${this.escapeHtml(p.name)} ${p.isBot ? '<span class="text-slate-500">(BOT)</span>' : ''}</td>
+                <td class="py-1.5 pr-2 ${p.team === 2 ? 'text-rose-400' : 'text-cyan-400'}">${p.team === 1 ? 'ALPHA' : p.team === 2 ? 'BRAVO' : 'FFA'}</td>
+                <td class="py-1.5 text-right px-1.5">${p.kills}</td>
+                <td class="py-1.5 text-right px-1.5">${p.deaths}</td>
+                <td class="py-1.5 text-right px-1.5">${p.captures}</td>
+                <td class="py-1.5 text-right px-1.5 text-amber-300">${p.score}</td>
+                <td class="py-1.5 text-right pl-1.5 text-slate-400">${p.isBot ? '—' : `${p.ping}ms`}</td>
               </tr>`
               )
               .join('')}
