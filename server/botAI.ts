@@ -67,6 +67,7 @@ export function computeBotInput(
         grenade: false,
         melee: false,
         interact: false,
+        dash: false,
       },
     };
   }
@@ -154,6 +155,7 @@ export function computeBotInput(
           grenade: false,
           melee: false,
           interact: false,
+          dash: false,
         },
       };
     } else if (phase === 'charging') {
@@ -175,6 +177,7 @@ export function computeBotInput(
           grenade: false,
           melee: dist < 44,
           interact: false,
+          dash: false,
         },
       };
     } else if (phase === 'barrage_windup') {
@@ -196,6 +199,7 @@ export function computeBotInput(
           grenade: false,
           melee: false,
           interact: false,
+          dash: false,
         },
       };
     } else if (phase === 'burst') {
@@ -214,6 +218,7 @@ export function computeBotInput(
   let grenade = false;
   let swap = false;
   let reload = false;
+  let dash = false;
 
   // CTF objective priority
   if (mode === 'ctf' && (bot.team === 1 || bot.team === 2)) {
@@ -370,6 +375,15 @@ export function computeBotInput(
     }
   }
 
+  if (
+    !bot.botRole &&
+    bot.dashCooldown <= 0 &&
+    moveLen > 0.25 &&
+    ((bestTarget && bestHasLoS && bot.shield <= 15 && Math.random() < 0.08) || Math.random() < 0.008)
+  ) {
+    dash = true;
+  }
+
   return {
     input: {
       seq: mem.seq,
@@ -383,6 +397,7 @@ export function computeBotInput(
       grenade,
       melee,
       interact: false,
+      dash,
     },
     bossRadialFire,
   };

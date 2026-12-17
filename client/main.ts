@@ -1,10 +1,11 @@
 import './index.css';
 import { MAP_ORDER, MAPS } from '../shared/maps.ts';
-import { stepPlayerMovement } from '../shared/simulation.ts';
+import { stepPlayerDash, stepPlayerMovement } from '../shared/simulation.ts';
 import { SpatialGrid } from '../shared/spatial.ts';
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
+  DASH_COOLDOWN,
   MAX_GRENADES,
   TICK_DT,
   TICK_RATE,
@@ -35,6 +36,14 @@ interface BufferedSnapshot {
   recvTime: number;
   snapshot: WorldSnapshot;
 }
+
+interface PersonalRecords {
+  bestWave: number;
+  bestKills: number;
+  bestAccuracy: number;
+}
+
+const RECORDS_STORAGE_KEY = 'neon_arena_records';
 
 const MODE_LABELS: Record<GameMode, { label: string; desc: string }> = {
   ffa: { label: 'Free-for-All', desc: '15 kills to win' },
@@ -105,11 +114,16 @@ class NeonArenaApp {
   private scoreboardEl!: HTMLElement;
   private touchControlsEl!: HTMLElement;
   private respawnBannerEl!: HTMLElement;
+  private recordsGridEl!: HTMLElement;
   private lastHudKeys: Record<string, string> = {};
   private lastRenderDt = 1 / 60;
+  private records: PersonalRecords = { bestWave: 0, bestKills: 0, bestAccuracy: 0 };
+  private recordedMatchEnd = false;
+  private matchRecordBroken = { wave: false, kills: false, accuracy: false };
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.records = this.loadRecords();
     const callbacks = {
       onRoomsList: (rooms: RoomSummary[]) => {
         this.rooms = rooms;
@@ -124,6 +138,8 @@ class NeonArenaApp {
         this.lastEventTick = -1;
         this.isPaused = false;
         this.touchScoreboardToggle = false;
+        this.recordedMatchEnd = false;
+        this.matchRecordBroken = { wave: false, kills: false, accuracy: false };
         this.renderer.clearDeathCam();
         this.menuError = '';
         this.setScreen('room');
@@ -251,8 +267,16 @@ class NeonArenaApp {
                 <p id="menu-error" class="text-xs text-rose-400 hidden"></p>
               </section>
 
-              <!-- RIGHT: JOIN BY CODE & PUBLIC ROOMS & CONTROLS -->
+              <!-- RIGHT: PERSONAL RECORDS & JOIN BY CODE & PUBLIC ROOMS & CONTROLS -->
               <section class="lg:col-span-5 space-y-4">
+                <div class="arcade-panel rounded-lg p-4 space-y-2.5">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2">
+                    <h2 class="font-display text-base font-bold tracking-wide text-white">Personal Records</h2>
+                    <button id="btn-reset-records" class="text-[11px] font-medium text-slate-400 hover:text-rose-300 cursor-pointer py-0.5 px-1.5 transition-colors">Reset</button>
+                  </div>
+                  <div id="records-grid" class="grid grid-cols-3 gap-2"></div>
+                </div>
+
                 <div class="arcade-panel rounded-lg p-4 space-y-3">
                   <div class="flex items-center justify-between border-b border-slate-800/90 pb-2">
                     <h2 class="font-display text-base font-bold tracking-wide text-white">Online Arena</h2>
@@ -281,6 +305,7 @@ class NeonArenaApp {
                   </div>
                   <div class="grid grid-cols-2 gap-y-2 gap-x-3 text-xs text-slate-300">
                     <div><span class="font-mono-tabular text-cyan-300 font-semibold">WASD</span> Move</div>
+                    <div><span class="font-mono-tabular text-cyan-300 font-semibold">Shift</span> Tactical Dash</div>
                     <div><span class="font-mono-tabular text-cyan-300 font-semibold">Mouse / LMB</span> Aim & Fire</div>
                     <div><span class="font-mono-tabular text-cyan-300 font-semibold">Q / Wheel</span> Swap Weapon</div>
                     <div><span class="font-mono-tabular text-cyan-300 font-semibold">E</span> Swap Pickup</div>
@@ -438,6 +463,7 @@ class NeonArenaApp {
               <div class="w-10 h-10 rounded-full bg-rose-400/35 border border-rose-300/70 transition-transform duration-75"></div>
             </div>
             <div class="pointer-events-auto absolute bottom-44 right-3 flex gap-1.5">
+              <button id="tbtn-dash" class="w-11 h-11 rounded-full bg-slate-900/90 border border-cyan-400/80 text-[10px] font-bold text-cyan-200 transition-colors">DASH</button>
               <button id="tbtn-melee" class="w-11 h-11 rounded-full bg-slate-900/85 border border-slate-600 text-[10px] font-bold text-white">MEL</button>
               <button id="tbtn-grenade" class="w-11 h-11 rounded-full bg-slate-900/85 border border-amber-500/60 text-[10px] font-bold text-amber-300">FRAG</button>
               <button id="tbtn-reload" class="w-11 h-11 rounded-full bg-slate-900/85 border border-slate-600 text-[10px] font-bold text-white">REL</button>
@@ -469,6 +495,7 @@ class NeonArenaApp {
     this.scoreboardEl = document.getElementById('scoreboard-overlay')!;
     this.touchControlsEl = document.getElementById('touch-controls')!;
     this.respawnBannerEl = document.getElementById('respawn-banner')!;
+    this.recordsGridEl = document.getElementById('records-grid')!;
 
     this.renderer = new ArenaRenderer(this.canvas);
     this.input = new InputController(
@@ -495,10 +522,12 @@ class NeonArenaApp {
         grenade: document.getElementById('tbtn-grenade')!,
         melee: document.getElementById('tbtn-melee')!,
         interact: document.getElementById('tbtn-interact')!,
+        dash: document.getElementById('tbtn-dash')!,
       }
     );
 
     this.renderMapPreview();
+    this.renderPersonalRecords();
     this.bindMenuEvents();
     this.syncAudioControls();
   }
@@ -598,6 +627,12 @@ class NeonArenaApp {
       this.wsClient.listRooms();
     });
 
+    document.getElementById('btn-reset-records')!.addEventListener('click', () => {
+      this.records = { bestWave: 0, bestKills: 0, bestAccuracy: 0 };
+      this.saveRecords();
+      this.renderPersonalRecords();
+    });
+
     document.getElementById('btn-mute-menu')!.addEventListener('click', () => this.toggleAudioMute());
     document.getElementById('btn-mute-game')!.addEventListener('click', () => this.toggleAudioMute());
     document.getElementById('btn-toggle-sfx')!.addEventListener('click', () => {
@@ -685,6 +720,15 @@ class NeonArenaApp {
   }
 
   private leaveRoomToMenu(): void {
+    if (this.latestSnapshot) {
+      const local = this.latestSnapshot.players.find((p) => p.id === this.localPlayerId);
+      this.updateRecordsProgress(
+        this.latestSnapshot,
+        local,
+        this.latestSnapshot.phase === 'ended',
+        true
+      );
+    }
     this.setPaused(false);
     this.activeTransport?.leaveRoom();
     this.activeTransport = null;
@@ -693,6 +737,7 @@ class NeonArenaApp {
     this.touchScoreboardToggle = false;
     this.input.resetAll();
     this.setScreen('menu');
+    this.renderPersonalRecords();
     this.wsClient.listRooms();
   }
 
@@ -721,6 +766,96 @@ class NeonArenaApp {
       this.touchControlsEl.classList.remove('hidden');
     } else {
       this.touchControlsEl.classList.add('hidden');
+    }
+  }
+
+  private loadRecords(): PersonalRecords {
+    try {
+      const raw = localStorage.getItem(RECORDS_STORAGE_KEY);
+      if (!raw) return { bestWave: 0, bestKills: 0, bestAccuracy: 0 };
+      const parsed = JSON.parse(raw) as Partial<PersonalRecords>;
+      return {
+        bestWave: Math.max(0, Math.floor(Number(parsed.bestWave) || 0)),
+        bestKills: Math.max(0, Math.floor(Number(parsed.bestKills) || 0)),
+        bestAccuracy: Math.max(0, Math.min(100, Math.floor(Number(parsed.bestAccuracy) || 0))),
+      };
+    } catch {
+      return { bestWave: 0, bestKills: 0, bestAccuracy: 0 };
+    }
+  }
+
+  private saveRecords(): void {
+    try {
+      localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(this.records));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }
+
+  private renderPersonalRecords(): void {
+    if (!this.recordsGridEl) return;
+    const waveText = this.records.bestWave > 0 ? `W${this.records.bestWave}` : '—';
+    const killsText = this.records.bestKills > 0 ? String(this.records.bestKills) : '—';
+    const accText = this.records.bestAccuracy > 0 ? `${this.records.bestAccuracy}%` : '—';
+
+    this.recordsGridEl.innerHTML = `
+      <div class="arcade-subpanel rounded-md px-2.5 py-2 text-center">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Best Wave</div>
+        <div id="rec-best-wave" class="font-display text-base sm:text-lg font-bold text-cyan-300 font-mono-tabular mt-0.5">${waveText}</div>
+      </div>
+      <div class="arcade-subpanel rounded-md px-2.5 py-2 text-center">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Most Kills</div>
+        <div id="rec-best-kills" class="font-display text-base sm:text-lg font-bold text-amber-300 font-mono-tabular mt-0.5">${killsText}</div>
+      </div>
+      <div class="arcade-subpanel rounded-md px-2.5 py-2 text-center">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Accuracy</div>
+        <div id="rec-best-accuracy" class="font-display text-base sm:text-lg font-bold text-emerald-300 font-mono-tabular mt-0.5">${accText}</div>
+      </div>
+    `;
+  }
+
+  private updateRecordsProgress(
+    snap: WorldSnapshot,
+    local: PlayerState | undefined,
+    matchEnded: boolean,
+    isLeaving = false
+  ): void {
+    if (snap.phase === 'lobby' || (snap.phase === 'playing' && this.recordedMatchEnd)) {
+      this.recordedMatchEnd = false;
+      this.matchRecordBroken = { wave: false, kills: false, accuracy: false };
+    }
+    if (snap.phase === 'lobby') return;
+
+    let dirty = false;
+    if (snap.mode === 'survival' && snap.wave > this.records.bestWave) {
+      this.records.bestWave = snap.wave;
+      this.matchRecordBroken.wave = true;
+      dirty = true;
+    }
+    if (local && local.kills > this.records.bestKills) {
+      this.records.bestKills = local.kills;
+      this.matchRecordBroken.kills = true;
+      dirty = true;
+    }
+
+    if (local && (matchEnded || isLeaving)) {
+      const eligible = matchEnded ? local.shotsFired > 0 : local.shotsFired >= 5;
+      if (eligible) {
+        const acc = Math.min(100, Math.round((local.shotsHit / local.shotsFired) * 100));
+        if (acc > this.records.bestAccuracy) {
+          this.records.bestAccuracy = acc;
+          this.matchRecordBroken.accuracy = true;
+          dirty = true;
+        }
+      }
+      if (matchEnded) {
+        this.recordedMatchEnd = true;
+      }
+    }
+
+    if (dirty) {
+      this.saveRecords();
+      this.renderPersonalRecords();
     }
   }
 
@@ -854,6 +989,11 @@ class NeonArenaApp {
 
     // Server Reconciliation for local player
     const authLocal = snapshot.players.find((p) => p.id === this.localPlayerId);
+    this.updateRecordsProgress(
+      snapshot,
+      authLocal,
+      snapshot.phase === 'ended' && !this.recordedMatchEnd
+    );
     if (!authLocal) return;
 
     if (this.isOfflineMode) {
@@ -870,6 +1010,7 @@ class NeonArenaApp {
     const grid = this.getMapGrid(snapshot.mapId);
 
     for (const item of this.pendingInputs) {
+      stepPlayerDash(reconciled, item.input, TICK_DT);
       stepPlayerMovement(
         reconciled,
         item.input,
@@ -942,6 +1083,15 @@ class NeonArenaApp {
         this.audio.playWaveAlert(ev.boss);
       } else if (ev.type === 'killstreak' && ev.playerId === this.localPlayerId) {
         this.audio.playKillstreak(ev.tier);
+      } else if (ev.type === 'dash') {
+        if (!local || ev.playerId === this.localPlayerId) {
+          this.audio.playDash(0.18);
+        } else {
+          const d = Math.hypot(ev.x - local.x, ev.y - local.y);
+          if (d < 340) {
+            this.audio.playDash(Math.max(0.04, 0.14 * (1 - d / 340)));
+          }
+        }
       }
     }
   }
@@ -989,6 +1139,7 @@ class NeonArenaApp {
       const map = MAPS[this.latestSnapshot.mapId];
       const grid = this.getMapGrid(this.latestSnapshot.mapId);
       this.predictedLocal.aimAngle = frame.aimAngle;
+      stepPlayerDash(this.predictedLocal, frame, TICK_DT);
       stepPlayerMovement(
         this.predictedLocal,
         frame,
@@ -1076,6 +1227,21 @@ class NeonArenaApp {
       if (pickBtn) {
         pickBtn.classList.toggle('ring-2', Boolean(renderRes.nearWeaponPrompt));
         pickBtn.classList.toggle('ring-amber-400', Boolean(renderRes.nearWeaponPrompt));
+      }
+      const dashBtn = document.getElementById('tbtn-dash');
+      const localP = players.find((p) => p.id === this.localPlayerId);
+      if (dashBtn && localP) {
+        const cd = localP.dashCooldown;
+        const pct = cd <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((1 - cd / DASH_COOLDOWN) * 100)));
+        dashBtn.textContent = cd <= 0 ? 'DASH' : `${cd.toFixed(1)}s`;
+        dashBtn.classList.toggle('border-cyan-400', cd <= 0);
+        dashBtn.classList.toggle('text-cyan-200', cd <= 0);
+        dashBtn.classList.toggle('border-slate-700', cd > 0);
+        dashBtn.classList.toggle('text-slate-400', cd > 0);
+        dashBtn.style.background =
+          cd <= 0
+            ? 'rgba(15, 23, 42, 0.92)'
+            : `linear-gradient(to top, rgba(34, 211, 238, 0.28) ${pct}%, rgba(15, 23, 42, 0.9) ${pct}%)`;
       }
     }
 
@@ -1256,6 +1422,19 @@ class NeonArenaApp {
           <div class="w-full h-2.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800 hud-bar-ticks">
             <div class="h-full ${lowHp ? 'bg-rose-400' : 'bg-rose-500'} transition-[width] duration-75" style="width:${hpPct}%"></div>
           </div>
+        </div>
+        <div>
+          <div class="flex items-center justify-between text-[10px] font-mono-tabular mb-0.5">
+            <span class="${local.dashCooldown <= 0 ? 'text-cyan-300 font-bold' : 'text-slate-400'}">${
+              local.dashCooldown <= 0 ? 'DASH READY' : `DASH ${local.dashCooldown.toFixed(1)}s`
+            }</span>
+            <span class="text-slate-500">SHIFT</span>
+          </div>
+          <div class="w-full h-1.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800">
+            <div class="h-full ${local.dashCooldown <= 0 ? 'bg-cyan-400' : 'bg-amber-400/80'} transition-[width] duration-75" style="width:${
+              local.dashCooldown <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((1 - local.dashCooldown / DASH_COOLDOWN) * 100)))
+            }%"></div>
+          </div>
         </div>`
       );
 
@@ -1388,6 +1567,7 @@ class NeonArenaApp {
           <div class="text-xs font-display font-bold text-slate-200">Quick Controls</div>
           <div class="grid grid-cols-2 gap-y-1.5 gap-x-3 text-[11px] text-slate-300">
             <div><span class="font-mono-tabular text-cyan-300">WASD</span> Move</div>
+            <div><span class="font-mono-tabular text-cyan-300">Shift</span> Dash</div>
             <div><span class="font-mono-tabular text-cyan-300">LMB</span> Aim & Fire</div>
             <div><span class="font-mono-tabular text-cyan-300">Q / Wheel</span> Swap</div>
             <div><span class="font-mono-tabular text-cyan-300">R</span> Reload</div>
@@ -1517,6 +1697,15 @@ class NeonArenaApp {
         ? 'text-rose-400'
         : 'text-amber-300';
 
+      const localAcc =
+        local && local.shotsFired > 0
+          ? Math.min(100, Math.round((local.shotsHit / local.shotsFired) * 100))
+          : 0;
+      const newRecords: string[] = [];
+      if (this.matchRecordBroken.wave) newRecords.push(`BEST WAVE: W${this.records.bestWave}`);
+      if (this.matchRecordBroken.kills) newRecords.push(`MOST KILLS: ${this.records.bestKills}`);
+      if (this.matchRecordBroken.accuracy) newRecords.push(`BEST ACCURACY: ${this.records.bestAccuracy}%`);
+
       const card = document.getElementById('end-card')!;
       const endHtml = `
         <div class="text-center space-y-1 border-b border-slate-800/90 pb-3.5">
@@ -1526,11 +1715,16 @@ class NeonArenaApp {
           <h2 class="font-display text-2xl sm:text-3xl font-bold tracking-wide ${headlineClass}">
             ${this.escapeHtml(snap.winnerText || 'GAME OVER')}
           </h2>
+          ${
+            newRecords.length > 0
+              ? `<div class="pt-1 text-[11px] font-mono-tabular font-bold text-emerald-300 tracking-wide">★ NEW PERSONAL RECORD — ${newRecords.join(' · ')}</div>`
+              : ''
+          }
         </div>
 
         ${
           local
-            ? `<div class="arcade-subpanel rounded-md px-3 py-2.5 grid grid-cols-4 gap-2 text-center font-mono-tabular">
+            ? `<div class="arcade-subpanel rounded-md px-3 py-2.5 grid grid-cols-2 sm:grid-cols-5 gap-2 text-center font-mono-tabular">
                 <div>
                   <div class="text-[10px] text-slate-400 uppercase">Place</div>
                   <div class="font-display text-base font-bold text-cyan-300">${localRank}</div>
@@ -1542,6 +1736,10 @@ class NeonArenaApp {
                 <div>
                   <div class="text-[10px] text-slate-400 uppercase">Deaths</div>
                   <div class="font-display text-base font-bold text-slate-300">${local.deaths}</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-slate-400 uppercase">Accuracy</div>
+                  <div class="font-display text-base font-bold text-emerald-300">${local.shotsFired > 0 ? `${localAcc}%` : '—'}</div>
                 </div>
                 <div>
                   <div class="text-[10px] text-slate-400 uppercase">Score</div>

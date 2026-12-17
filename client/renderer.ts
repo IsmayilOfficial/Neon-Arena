@@ -736,6 +736,22 @@ export class ArenaRenderer {
           this.kickX += Math.cos(ev.angle) * 2.2;
           this.kickY += Math.sin(ev.angle) * 2.2;
         }
+      } else if (ev.type === 'dash') {
+        const dasher = players?.find((pl) => pl.id === ev.playerId);
+        const dashColor = dasher?.team === 2 ? '#fb7185' : '#22d3ee';
+        this.shockwaves.push({
+          x: ev.x,
+          y: ev.y,
+          radius: 4,
+          maxRadius: 20,
+          life: 0.16,
+          maxLife: 0.16,
+          color: dashColor,
+        });
+        this.spawnParticles(ev.x, ev.y, ev.angle + Math.PI, 8, 125, dashColor, 1.8, 0.24, true);
+        if (ev.playerId === localPlayerId) {
+          this.addShake(0.08);
+        }
       } else if (ev.type === 'death') {
         const victim = players?.find((pl) => pl.id === ev.victimId);
         const isBoss = victim?.botRole === 'boss';
@@ -2388,7 +2404,22 @@ export class ArenaRenderer {
       const stride = isMoving ? Math.sin(vis.stridePhase) : 0;
       const bob = isMoving ? Math.abs(Math.cos(vis.stridePhase)) * 1.0 : Math.sin(nowSec * 3.5) * 0.25;
 
-      // 1. Tactical ground ring & soft aura
+      // 1. Tactical ground ring, dash afterimage trail & soft aura
+      if (p.dashTimer > 0) {
+        const spd = Math.max(1, Math.hypot(p.vx, p.vy));
+        const bx = -p.vx / spd;
+        const by = -p.vy / spd;
+        ctx.save();
+        for (let g = 1; g <= 2; g++) {
+          ctx.globalAlpha = 0.28 / g;
+          ctx.fillStyle = palette.ringColor;
+          ctx.beginPath();
+          ctx.arc(p.x + bx * g * 7, p.y + by * g * 7, radius * (0.95 - g * 0.12), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
       this.stampGlow(p.x, p.y, radius + 6, palette.ringColor, isLocal || isBoss ? 0.2 : 0.12);
 
       if (isLocal) {

@@ -21,6 +21,7 @@ export class InputController {
   private latchedMelee = false;
   private latchedInteract = false;
   private latchedReload = false;
+  private latchedDash = false;
 
   // Touch twin-stick state
   isTouchDevice = false;
@@ -39,6 +40,7 @@ export class InputController {
     grenade: false,
     melee: false,
     interact: false,
+    dash: false,
   };
 
   private seq = 0;
@@ -120,6 +122,10 @@ export class InputController {
       if (code === 'KeyF' || code === 'KeyV') this.latchedMelee = true;
       if (code === 'KeyE') this.latchedInteract = true;
       if (code === 'KeyR') this.latchedReload = true;
+      if (code === 'ShiftLeft' || code === 'ShiftRight') {
+        e.preventDefault();
+        this.latchedDash = true;
+      }
     }
 
     this.keys.add(code);
@@ -170,6 +176,7 @@ export class InputController {
       grenade: HTMLElement;
       melee: HTMLElement;
       interact: HTMLElement;
+      dash: HTMLElement;
     }
   ): void {
     const maxR = 44;
@@ -318,6 +325,10 @@ export class InputController {
       this.latchedInteract = true;
       this.touchButtons.interact = true;
     });
+    bindBtn(buttons.dash, () => {
+      this.latchedDash = true;
+      this.touchButtons.dash = true;
+    });
   }
 
   private updateStick(
@@ -377,6 +388,7 @@ export class InputController {
       grenade: this.latchedGrenade,
       melee: this.mouseMelee || this.latchedMelee,
       interact: this.latchedInteract,
+      dash: this.latchedDash,
     };
 
     this.latchedSwap = false;
@@ -384,6 +396,7 @@ export class InputController {
     this.latchedMelee = false;
     this.latchedInteract = false;
     this.latchedReload = false;
+    this.latchedDash = false;
 
     return frame;
   }
@@ -395,6 +408,7 @@ export class InputController {
     this.latchedMelee = false;
     this.latchedInteract = false;
     this.latchedReload = false;
+    this.latchedDash = false;
     return {
       seq: this.seq,
       tick,
@@ -407,6 +421,7 @@ export class InputController {
       grenade: false,
       melee: false,
       interact: false,
+      dash: false,
     };
   }
 

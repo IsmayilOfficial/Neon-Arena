@@ -436,6 +436,14 @@ export class RetroAudio {
     }
   }
 
+  playDash(vol = 0.18): void {
+    if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    this.tone('sine', 240, 620, 0.11, vol * 0.9, t);
+    this.tone('triangle', 480, 210, 0.13, vol * 0.65, t + 0.01);
+    this.noiseBurst(0.11, 2200, vol * 0.95, t, 'bandpass');
+  }
+
   private tone(
     type: OscillatorType,
     freqStart: number,

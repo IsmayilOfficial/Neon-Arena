@@ -14,6 +14,9 @@ export const OVERSHIELD_DECAY_RATE = 4.5;
 export const DEATH_CAM_TIME = 1.6;
 export const RESPAWN_TIME = 3.0;
 export const MAX_GRENADES = 2;
+export const DASH_COOLDOWN = 2.4;
+export const DASH_DURATION = 0.14;
+export const DASH_SPEED = 480;
 export const MAX_PLAYERS_PER_ROOM = 12;
 export const MIN_PLAYERS_PER_ROOM = 2;
 
@@ -95,12 +98,16 @@ export interface PlayerState {
   meleeCooldown: number;
   grenades: number;
   grenadeCooldown: number;
+  dashCooldown: number;
+  dashTimer: number;
   speedBoostTimer: number;
   hitFlashTimer: number;
   kills: number;
   deaths: number;
   captures: number;
   score: number;
+  shotsFired: number;
+  shotsHit: number;
   ping: number;
   connected: boolean;
   lastProcessedSeq: number;
@@ -177,6 +184,7 @@ export type GameEvent =
   | { type: 'hit'; x: number; y: number; damage: number; shieldHit: boolean; targetId: string; attackerId: string; shieldBreak?: boolean; killed?: boolean }
   | { type: 'explosion'; x: number; y: number; radius: number; color: string }
   | { type: 'melee'; x: number; y: number; angle: number; ownerId: string; hit: boolean }
+  | { type: 'dash'; x: number; y: number; angle: number; playerId: string }
   | { type: 'death'; x: number; y: number; victimId: string; killerId: string; killerName?: string; weapon: string }
   | { type: 'killstreak'; playerId: string; playerName: string; label: string; tier: number }
   | { type: 'pickup'; x: number; y: number; playerId: string; label: string }
@@ -195,6 +203,7 @@ export interface InputFrame {
   grenade: boolean;
   melee: boolean;
   interact: boolean;
+  dash: boolean;
 }
 
 export interface SpawnPoint {

@@ -6,6 +6,7 @@ import {
   sanitizeInput,
   segmentHitsCircle,
   stepGrenade,
+  stepPlayerDash,
   stepPlayerMovement,
   stepPlayerVitals,
 } from '../shared/simulation.ts';
@@ -248,12 +249,16 @@ export class GameRoom {
       meleeCooldown: 0,
       grenades: MAX_GRENADES,
       grenadeCooldown: 0,
+      dashCooldown: 0,
+      dashTimer: 0,
       speedBoostTimer: 0,
       hitFlashTimer: 0,
       kills: 0,
       deaths: 0,
       captures: 0,
       score: 0,
+      shotsFired: 0,
+      shotsHit: 0,
       ping: 0,
       connected: true,
       lastProcessedSeq: 0,
@@ -381,12 +386,16 @@ export class GameRoom {
         meleeCooldown: 0,
         grenades: MAX_GRENADES,
         grenadeCooldown: 0,
+        dashCooldown: 0,
+        dashTimer: 0,
         speedBoostTimer: 0,
         hitFlashTimer: 0,
         kills: 0,
         deaths: 0,
         captures: 0,
         score: 0,
+        shotsFired: 0,
+        shotsHit: 0,
         ping: 0,
         connected: true,
         lastProcessedSeq: 0,
@@ -424,6 +433,8 @@ export class GameRoom {
       p.deaths = 0;
       p.captures = 0;
       p.score = 0;
+      p.shotsFired = 0;
+      p.shotsHit = 0;
     }
 
     if (this.config.mode === 'survival') {
@@ -501,12 +512,16 @@ export class GameRoom {
       meleeCooldown: 0,
       grenades: 0,
       grenadeCooldown: 0,
+      dashCooldown: 0,
+      dashTimer: 0,
       speedBoostTimer: 0,
       hitFlashTimer: 0,
       kills: 0,
       deaths: 0,
       captures: 0,
       score: 0,
+      shotsFired: 0,
+      shotsHit: 0,
       ping: 0,
       connected: true,
       lastProcessedSeq: 0,
@@ -619,15 +634,26 @@ export class GameRoom {
               grenade: false,
               melee: false,
               interact: false,
+              dash: false,
             };
             // Don't auto-repeat one-shot edge actions if packet dropped
-            input = { ...input, swap: false, grenade: false, melee: false, interact: false };
+            input = { ...input, swap: false, grenade: false, melee: false, interact: false, dash: false };
           }
           p.lastProcessedSeq = Math.max(p.lastProcessedSeq, input.seq);
         }
 
         p.aimAngle = input.aimAngle;
         this.stepPlayerCooldowns(p, dt);
+        const dashAngle = stepPlayerDash(p, input, dt);
+        if (dashAngle !== null) {
+          this.pendingEvents.push({
+            type: 'dash',
+            x: p.x,
+            y: p.y,
+            angle: dashAngle,
+            playerId: p.id,
+          });
+        }
         stepPlayerVitals(p, dt);
         stepPlayerMovement(
           p,
@@ -764,6 +790,7 @@ export class GameRoom {
     const slot = p.weapons[p.activeSlot];
     const cfg = WEAPONS[slot.id];
     slot.mag -= 1;
+    p.shotsFired += cfg.pellets;
     p.fireCooldown = cfg.fireInterval;
 
     // Auto-reload when magazine hits zero
@@ -1025,7 +1052,8 @@ export class GameRoom {
             proj.ownerId,
             proj.team,
             WEAPONS[proj.weaponId].shortName,
-            proj.color
+            proj.color,
+            true
           );
         } else {
           const attacker = this.players.get(proj.ownerId);
@@ -1034,6 +1062,13 @@ export class GameRoom {
           hitPlayer.vx += (proj.vx / vLen) * proj.knockback;
           hitPlayer.vy += (proj.vy / vLen) * proj.knockback;
           if (dmgRes.totalApplied > 0) {
+            if (
+              attacker &&
+              hitPlayer.id !== proj.ownerId &&
+              (this.config.mode === 'ffa' || hitPlayer.team !== proj.team)
+            ) {
+              attacker.shotsHit += 1;
+            }
             this.pendingEvents.push({
               type: 'hit',
               x: ix,
@@ -1067,7 +1102,8 @@ export class GameRoom {
             proj.ownerId,
             proj.team,
             WEAPONS[proj.weaponId].shortName,
-            proj.color
+            proj.color,
+            true
           );
         } else {
           this.damageBarrel(hitBarrel, proj.damage, proj.ownerId, proj.team);
@@ -1089,7 +1125,8 @@ export class GameRoom {
             proj.ownerId,
             proj.team,
             WEAPONS[proj.weaponId].shortName,
-            proj.color
+            proj.color,
+            true
           );
         }
         continue;
@@ -1147,10 +1184,12 @@ export class GameRoom {
     ownerId: string,
     ownerTeam: TeamId,
     weaponLabel: string,
-    color: string
+    color: string,
+    countAccuracyHit = false
   ): void {
     this.pendingEvents.push({ type: 'explosion', x, y, radius, color });
     const attacker = this.players.get(ownerId);
+    let hitAnyEnemy = false;
 
     for (const target of this.players.values()) {
       if (!target.alive) continue;
@@ -1179,6 +1218,9 @@ export class GameRoom {
       }
 
       if (res.totalApplied > 0) {
+        if (target.id !== ownerId) {
+          hitAnyEnemy = true;
+        }
         this.pendingEvents.push({
           type: 'hit',
           x: target.x,
@@ -1194,6 +1236,10 @@ export class GameRoom {
       if (res.killed) {
         this.handleKill(attacker ?? null, target, weaponLabel);
       }
+    }
+
+    if (countAccuracyHit && hitAnyEnemy && attacker) {
+      attacker.shotsHit += 1;
     }
 
     // Trigger damage & chain reactions on nearby explosive barrels
@@ -1746,6 +1792,8 @@ export class GameRoom {
     p.spawnShieldTimer = 1.25;
     p.lastDamagedTimer = 10;
     p.reloadTimer = 0;
+    p.dashCooldown = 0;
+    p.dashTimer = 0;
     p.speedBoostTimer = 0;
     p.hitFlashTimer = 0;
     this.clearHazardCooldownsForPlayer(p.id);

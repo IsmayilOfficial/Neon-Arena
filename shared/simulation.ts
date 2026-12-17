@@ -1,5 +1,8 @@
 import {
   BASE_MOVE_SPEED,
+  DASH_COOLDOWN,
+  DASH_DURATION,
+  DASH_SPEED,
   MAX_SHIELD,
   OVERSHIELD_DECAY_RATE,
   PLAYER_RADIUS,
@@ -43,7 +46,45 @@ export function sanitizeInput(raw: InputFrame): InputFrame {
     grenade: Boolean(raw.grenade),
     melee: Boolean(raw.melee),
     interact: Boolean(raw.interact),
+    dash: Boolean(raw.dash),
   };
+}
+
+/**
+ * Deterministic dash cooldown + activation helper shared between server and client prediction.
+ * Returns the dash angle (radians) when triggered, or null otherwise.
+ */
+export function stepPlayerDash(
+  player: PlayerState,
+  input: Pick<InputFrame, 'moveX' | 'moveY' | 'aimAngle' | 'dash'>,
+  dt: number
+): number | null {
+  if (!player.alive) return null;
+  if (player.dashCooldown > 0) {
+    player.dashCooldown = Math.max(0, player.dashCooldown - dt);
+  }
+  if (player.dashTimer > 0) {
+    player.dashTimer = Math.max(0, player.dashTimer - dt);
+  }
+
+  if (input.dash && player.dashCooldown <= 0) {
+    let dx = input.moveX;
+    let dy = input.moveY;
+    const len = Math.hypot(dx, dy);
+    if (len > 0.1) {
+      dx /= len;
+      dy /= len;
+    } else {
+      dx = Math.cos(player.aimAngle);
+      dy = Math.sin(player.aimAngle);
+    }
+    player.dashCooldown = DASH_COOLDOWN;
+    player.dashTimer = DASH_DURATION;
+    player.vx = dx * DASH_SPEED;
+    player.vy = dy * DASH_SPEED;
+    return Math.atan2(dy, dx);
+  }
+  return null;
 }
 
 /**
@@ -83,18 +124,21 @@ export function stepPlayerMovement(
     my /= len;
   }
 
-  // Smooth acceleration + external impulse decay (knockback/lunge)
-  const desiredVx = mx * targetSpeed;
-  const desiredVy = my * targetSpeed;
-  const accel = Math.min(1, dt * 16);
-  player.vx += (desiredVx - player.vx) * accel;
-  player.vy += (desiredVy - player.vy) * accel;
+  // Preserve high-speed dash velocity during dashTimer; otherwise blend toward walk speed
+  if (player.dashTimer <= 0) {
+    const desiredVx = mx * targetSpeed;
+    const desiredVy = my * targetSpeed;
+    const accel = Math.min(1, dt * 16);
+    player.vx += (desiredVx - player.vx) * accel;
+    player.vy += (desiredVy - player.vy) * accel;
+  }
 
-  // Sub-step movement if velocity is high to prevent wall tunneling
+  // Sub-step movement (extra fine during dash) to strictly prevent wall tunneling
   const totalDx = player.vx * dt;
   const totalDy = player.vy * dt;
   const dist = Math.hypot(totalDx, totalDy);
-  const steps = Math.max(1, Math.ceil(dist / (PLAYER_RADIUS * 0.5)));
+  const maxStep = player.dashTimer > 0 ? PLAYER_RADIUS * 0.35 : PLAYER_RADIUS * 0.5;
+  const steps = Math.max(1, Math.ceil(dist / maxStep));
   const stepDx = totalDx / steps;
   const stepDy = totalDy / steps;
   const nearby: Rect[] = [];
