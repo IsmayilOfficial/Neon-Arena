@@ -300,7 +300,7 @@ class NeonArenaApp {
 
         <!-- ABOUT DEVELOPER OVERLAY -->
         <div id="about-overlay" class="hidden z-40 fixed inset-0 bg-[#060a12]/85 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="about-title">
-          <div id="about-card" class="w-full max-w-lg max-h-[90vh] overflow-y-auto arcade-scroll arcade-panel rounded-lg p-5 sm:p-6 space-y-5">
+          <div id="about-card" class="w-full max-w-xl max-h-[90vh] overflow-y-auto arcade-scroll arcade-panel rounded-lg p-5 sm:p-6 space-y-5">
             <div class="flex items-start justify-between gap-3 border-b border-slate-800/90 pb-3">
               <div>
                 <h2 id="about-title" class="font-display text-xl sm:text-2xl font-bold tracking-wide text-cyan-300">
@@ -312,11 +312,19 @@ class NeonArenaApp {
               </button>
             </div>
 
-            <div class="arcade-subpanel rounded-md p-4 sm:p-5 space-y-3 text-sm text-slate-200 leading-relaxed">
-              <p class="font-medium text-white">Hi, I'm Ismayil Tahmazov.</p>
-              <p>I'm a QA Engineer working in manual and automation testing, and I build games and web projects in my free time.</p>
-              <p>This 2D shooter was built by me as a learning project to practice game development, JavaScript, and clean code structure.</p>
-              <p class="text-cyan-300 font-medium">Thanks for playing!</p>
+            <div class="arcade-subpanel rounded-md p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-5">
+              <img
+                src="/assets/aistudio/image_20261129_040042_eb7c5b29.jpg"
+                alt="Ismayil Tahmazov"
+                referrerPolicy="no-referrer"
+                class="w-28 h-28 sm:w-32 sm:h-32 rounded-md object-cover border border-cyan-400/45 shadow-lg shrink-0"
+              />
+              <div class="space-y-2.5 text-sm text-slate-200 leading-relaxed text-center sm:text-left">
+                <p class="font-medium text-white">Hi, I'm Ismayil Tahmazov.</p>
+                <p>I'm a QA Engineer working in manual and automation testing, and I build games and web projects in my free time.</p>
+                <p>This 2D shooter was built by me as a learning project to practice game development, JavaScript, and clean code structure.</p>
+                <p class="text-cyan-300 font-medium">Thanks for playing!</p>
+              </div>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">

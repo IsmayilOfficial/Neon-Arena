@@ -128,6 +128,8 @@ NEON ARENA serves both the built client static assets and the `/ws` WebSocket se
 
 ## ABOUT THE DEVELOPER
 
+<img src="public/assets/aistudio/image_20261129_040042_eb7c5b29.jpg" alt="Ismayil Tahmazov" width="180" />
+
 Hi, I'm Ismayil Tahmazov.
 
 I'm a QA Engineer working in manual and automation testing, and I build games and web projects in my free time.
