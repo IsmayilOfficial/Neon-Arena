@@ -252,9 +252,9 @@ class NeonArenaApp {
               </section>
 
               <!-- RIGHT: JOIN BY CODE & PUBLIC ROOMS & CONTROLS -->
-              <section class="lg:col-span-5 space-y-5">
-                <div class="arcade-panel rounded-lg p-4 sm:p-5 space-y-3.5">
-                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2.5">
+              <section class="lg:col-span-5 space-y-4">
+                <div class="arcade-panel rounded-lg p-4 space-y-3">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2">
                     <h2 class="font-display text-base font-bold tracking-wide text-white">Online Arena</h2>
                     <span class="text-xs font-mono-tabular text-slate-400">Room Browser</span>
                   </div>
@@ -265,17 +265,17 @@ class NeonArenaApp {
                     <button id="btn-join-code" class="arcade-btn-secondary min-h-[42px] px-4 py-2 rounded-md text-sm font-display font-bold cursor-pointer whitespace-nowrap">Join</button>
                   </div>
 
-                  <div class="flex items-center justify-between pt-1">
+                  <div class="flex items-center justify-between pt-0.5">
                     <span class="text-xs font-medium text-slate-400">Active Public Rooms</span>
                     <button id="btn-refresh-rooms" class="text-xs font-medium text-cyan-400 hover:text-cyan-300 cursor-pointer py-1 px-2">Refresh</button>
                   </div>
-                  <div id="rooms-list" class="arcade-scroll space-y-2 max-h-44 overflow-y-auto text-xs text-slate-400 pr-0.5">
+                  <div id="rooms-list" class="arcade-scroll space-y-2 max-h-36 overflow-y-auto text-xs text-slate-400 pr-0.5">
                     No active public rooms yet.
                   </div>
                 </div>
 
-                <div class="arcade-panel rounded-lg p-4 sm:p-5 space-y-3">
-                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2.5">
+                <div class="arcade-panel rounded-lg p-4 space-y-2.5">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2">
                     <h2 class="font-display text-base font-bold tracking-wide text-white">Controls & Combat</h2>
                     <span class="text-[11px] font-mono-tabular text-slate-400">Desktop & Touch</span>
                   </div>
@@ -291,6 +291,35 @@ class NeonArenaApp {
                   </div>
                   <div class="arcade-subpanel rounded px-3 py-2 text-[11px] text-slate-400">
                     Mobile: Left thumb moves, right thumb aims & fires, top bar opens Pause & Scores.
+                  </div>
+                </div>
+
+                <div class="arcade-panel rounded-lg p-4 space-y-2.5">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2">
+                    <h2 class="font-display text-base font-bold tracking-wide text-white">Audio Settings</h2>
+                    <span class="text-[11px] font-mono-tabular text-cyan-300/80">Web Audio Synth</span>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div class="arcade-subpanel rounded-md px-3 py-2 flex items-center justify-between gap-2.5">
+                      <div class="min-w-0">
+                        <div class="text-xs font-medium text-white">Sound Effects</div>
+                        <div class="text-[11px] text-slate-400 truncate">Arcade SFX</div>
+                      </div>
+                      <button id="btn-toggle-sfx" type="button" role="switch" aria-checked="true"
+                        class="min-h-[38px] min-w-[60px] px-2.5 py-1.5 rounded-md font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shrink-0 transition-colors">
+                        ON
+                      </button>
+                    </div>
+                    <div class="arcade-subpanel rounded-md px-3 py-2 flex items-center justify-between gap-2.5">
+                      <div class="min-w-0">
+                        <div class="text-xs font-medium text-white">Synth Track</div>
+                        <div class="text-[11px] text-slate-400 truncate">BG Music</div>
+                      </div>
+                      <button id="btn-toggle-music" type="button" role="switch" aria-checked="true"
+                        class="min-h-[38px] min-w-[60px] px-2.5 py-1.5 rounded-md font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shrink-0 transition-colors">
+                        ON
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -471,6 +500,7 @@ class NeonArenaApp {
 
     this.renderMapPreview();
     this.bindMenuEvents();
+    this.syncAudioControls();
   }
 
   private bindMenuEvents(): void {
@@ -570,6 +600,18 @@ class NeonArenaApp {
 
     document.getElementById('btn-mute-menu')!.addEventListener('click', () => this.toggleAudioMute());
     document.getElementById('btn-mute-game')!.addEventListener('click', () => this.toggleAudioMute());
+    document.getElementById('btn-toggle-sfx')!.addEventListener('click', () => {
+      this.audio.unlock();
+      const on = this.audio.toggleSfx();
+      if (on) this.audio.playUiConfirm();
+      this.syncAudioControls();
+    });
+    document.getElementById('btn-toggle-music')!.addEventListener('click', () => {
+      this.audio.unlock();
+      this.audio.toggleMusic();
+      this.audio.playUiConfirm();
+      this.syncAudioControls();
+    });
 
     document.getElementById('btn-scores-touch')!.addEventListener('click', () => {
       if (this.isPaused) this.setPaused(false);
@@ -587,13 +629,49 @@ class NeonArenaApp {
     });
   }
 
-  private toggleAudioMute(): void {
-    const muted = this.audio.toggleMute();
+  private syncAudioControls(): void {
+    const sfxOn = this.audio.sfxEnabled;
+    const musicOn = this.audio.musicEnabled;
+    const muted = this.audio.muted;
+
     const menuBtn = document.getElementById('btn-mute-menu');
     const gameBtn = document.getElementById('btn-mute-game');
-    if (menuBtn) menuBtn.textContent = muted ? 'Audio Off' : 'Audio On';
-    if (gameBtn) gameBtn.textContent = muted ? 'Unmute' : 'Mute';
+    if (menuBtn) {
+      menuBtn.textContent = muted ? 'Audio Off' : sfxOn && musicOn ? 'Audio On' : sfxOn ? 'SFX Only' : 'Synth Only';
+    }
+    if (gameBtn) {
+      gameBtn.textContent = muted ? 'Unmute' : 'Mute';
+    }
+
+    const sfxBtn = document.getElementById('btn-toggle-sfx');
+    if (sfxBtn) {
+      sfxBtn.textContent = sfxOn ? 'ON' : 'OFF';
+      sfxBtn.setAttribute('aria-checked', String(sfxOn));
+      sfxBtn.className = `min-h-[38px] min-w-[60px] px-2.5 py-1.5 rounded-md font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+        sfxOn
+          ? 'arcade-btn-primary'
+          : 'arcade-btn-secondary text-slate-400'
+      }`;
+    }
+
+    const musicBtn = document.getElementById('btn-toggle-music');
+    if (musicBtn) {
+      musicBtn.textContent = musicOn ? 'ON' : 'OFF';
+      musicBtn.setAttribute('aria-checked', String(musicOn));
+      musicBtn.className = `min-h-[38px] min-w-[60px] px-2.5 py-1.5 rounded-md font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+        musicOn
+          ? 'arcade-btn-primary'
+          : 'arcade-btn-secondary text-slate-400'
+      }`;
+    }
+
     this.lastHudKeys['pause'] = '';
+  }
+
+  private toggleAudioMute(): void {
+    this.audio.unlock();
+    this.audio.toggleMute();
+    this.syncAudioControls();
   }
 
   private setPaused(paused: boolean): void {
@@ -625,6 +703,7 @@ class NeonArenaApp {
   private setScreen(screen: 'menu' | 'room'): void {
     this.screen = screen;
     if (screen === 'menu') {
+      this.audio.setMusicTrack('menu');
       this.menuEl.classList.remove('hidden');
       this.gameEl.classList.add('hidden');
       this.gameEl.classList.remove('flex');
@@ -1263,6 +1342,8 @@ class NeonArenaApp {
         .join('')
     );
 
+    this.audio.setMusicTrack(snap.phase === 'playing' ? 'combat' : 'menu');
+
     // Pause overlay (only active during playing phase)
     if (snap.phase !== 'playing' && this.isPaused) {
       this.setPaused(false);
@@ -1288,12 +1369,15 @@ class NeonArenaApp {
             <span class="hidden sm:inline text-xs font-mono-tabular opacity-75">(Esc)</span>
           </button>
 
-          <div class="grid grid-cols-2 gap-2.5">
-            <button id="btn-pause-mute" class="arcade-btn-secondary min-h-[44px] px-3 py-2 rounded-md text-xs sm:text-sm font-display font-bold cursor-pointer whitespace-nowrap">
-              ${this.audio.muted ? 'Audio: Off' : 'Audio: On'}
+          <div class="grid grid-cols-3 gap-2">
+            <button id="btn-pause-sfx" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold cursor-pointer whitespace-nowrap ${this.audio.sfxEnabled ? 'border-cyan-400/50 text-cyan-200' : 'text-slate-400'}">
+              ${this.audio.sfxEnabled ? 'SFX: On' : 'SFX: Off'}
             </button>
-            <button id="btn-pause-scores" class="arcade-btn-secondary min-h-[44px] px-3 py-2 rounded-md text-xs sm:text-sm font-display font-bold cursor-pointer whitespace-nowrap">
-              Scoreboard
+            <button id="btn-pause-music" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold cursor-pointer whitespace-nowrap ${this.audio.musicEnabled ? 'border-cyan-400/50 text-cyan-200' : 'text-slate-400'}">
+              ${this.audio.musicEnabled ? 'Synth: On' : 'Synth: Off'}
+            </button>
+            <button id="btn-pause-scores" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold cursor-pointer whitespace-nowrap">
+              Scores
             </button>
           </div>
         </div>
@@ -1321,8 +1405,15 @@ class NeonArenaApp {
         document.getElementById('btn-resume-match')!.addEventListener('click', () => {
           this.setPaused(false);
         });
-        document.getElementById('btn-pause-mute')!.addEventListener('click', () => {
-          this.toggleAudioMute();
+        document.getElementById('btn-pause-sfx')!.addEventListener('click', () => {
+          this.audio.unlock();
+          this.audio.toggleSfx();
+          this.syncAudioControls();
+        });
+        document.getElementById('btn-pause-music')!.addEventListener('click', () => {
+          this.audio.unlock();
+          this.audio.toggleMusic();
+          this.syncAudioControls();
         });
         document.getElementById('btn-pause-scores')!.addEventListener('click', () => {
           this.setPaused(false);
