@@ -26,9 +26,12 @@ export class RetroAudio {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private musicMaster: GainNode | null = null;
+  private sfxMaster: GainNode | null = null;
 
   sfxEnabled = true;
   musicEnabled = true;
+  sfxVolume = 1.0;
+  musicVolume = 1.0;
   private trackMode: SynthTrackMode = 'menu';
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
   private nextStepTime = 0;
@@ -58,8 +61,11 @@ export class RetroAudio {
       this.ctx = new AudioCtx();
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
       this.musicMaster = this.ctx.createGain();
-      this.musicMaster.gain.setValueAtTime(this.musicEnabled ? 0.14 : 0, this.ctx.currentTime);
+      this.musicMaster.gain.setValueAtTime(this.musicEnabled ? 0.14 * this.musicVolume : 0, this.ctx.currentTime);
       this.musicMaster.connect(this.ctx.destination);
+      this.sfxMaster = this.ctx.createGain();
+      this.sfxMaster.gain.setValueAtTime(this.sfxEnabled ? this.sfxVolume : 0, this.ctx.currentTime);
+      this.sfxMaster.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx
@@ -85,7 +91,21 @@ export class RetroAudio {
   setSfxEnabled(enabled: boolean): boolean {
     this.sfxEnabled = enabled;
     this.persistPrefs();
+    if (this.ctx && this.sfxMaster) {
+      const now = this.ctx.currentTime;
+      this.sfxMaster.gain.cancelScheduledValues(now);
+      this.sfxMaster.gain.setTargetAtTime(enabled ? this.sfxVolume : 0, now, 0.02);
+    }
     return this.sfxEnabled;
+  }
+
+  setSfxVolume(pct: number): void {
+    this.sfxVolume = Math.max(0, Math.min(1, pct / 100));
+    if (this.ctx && this.sfxMaster) {
+      const now = this.ctx.currentTime;
+      this.sfxMaster.gain.cancelScheduledValues(now);
+      this.sfxMaster.gain.setTargetAtTime(this.sfxEnabled ? this.sfxVolume : 0, now, 0.02);
+    }
   }
 
   toggleSfx(): boolean {
@@ -98,10 +118,19 @@ export class RetroAudio {
     if (this.ctx && this.musicMaster) {
       const now = this.ctx.currentTime;
       this.musicMaster.gain.cancelScheduledValues(now);
-      this.musicMaster.gain.setTargetAtTime(enabled ? 0.14 : 0, now, 0.04);
+      this.musicMaster.gain.setTargetAtTime(enabled ? 0.14 * this.musicVolume : 0, now, 0.04);
     }
     this.syncMusicScheduler();
     return this.musicEnabled;
+  }
+
+  setMusicVolume(pct: number): void {
+    this.musicVolume = Math.max(0, Math.min(1, pct / 100));
+    if (this.ctx && this.musicMaster) {
+      const now = this.ctx.currentTime;
+      this.musicMaster.gain.cancelScheduledValues(now);
+      this.musicMaster.gain.setTargetAtTime(this.musicEnabled ? 0.14 * this.musicVolume : 0, now, 0.04);
+    }
   }
 
   toggleMusic(): boolean {
@@ -491,7 +520,7 @@ export class RetroAudio {
     gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
 
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.sfxMaster ?? this.ctx.destination);
     osc.start(startTime);
     osc.stop(startTime + duration + 0.01);
   }
@@ -517,7 +546,7 @@ export class RetroAudio {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.sfxMaster ?? this.ctx.destination);
     src.start(startTime);
     src.stop(startTime + duration + 0.01);
   }

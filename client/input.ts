@@ -1,5 +1,7 @@
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../shared/types.ts';
 import type { InputFrame } from '../shared/types.ts';
+import { DEFAULT_KEY_BINDINGS, matchesBinding } from './settings.ts';
+import type { KeyBindings } from './settings.ts';
 
 /**
  * Handles Keyboard + Mouse aim/fire AND Mobile Twin-Stick Touch Controls.
@@ -48,6 +50,17 @@ export class InputController {
   private onUnlockAudio: () => void;
   private onTouchDetected: () => void;
   private onPauseToggle?: () => void;
+  private keyBindings: KeyBindings = { ...DEFAULT_KEY_BINDINGS };
+  private captureSuspended = false;
+
+  setKeyBindings(bindings: KeyBindings): void {
+    this.keyBindings = { ...bindings };
+  }
+
+  setCaptureSuspended(suspended: boolean): void {
+    this.captureSuspended = suspended;
+    if (suspended) this.resetAll();
+  }
 
   private keyDownHandler = (e: KeyboardEvent) => this.onKeyDown(e);
   private keyUpHandler = (e: KeyboardEvent) => this.onKeyUp(e);
@@ -97,7 +110,7 @@ export class InputController {
   }
 
   private onKeyDown(e: KeyboardEvent): void {
-    if (this.isTypingInInput(e)) return;
+    if (this.captureSuspended || this.isTypingInInput(e)) return;
     this.onUnlockAudio();
     const code = e.code;
 
@@ -117,12 +130,13 @@ export class InputController {
     }
 
     if (!this.keys.has(code)) {
-      if (code === 'KeyQ' || code === 'Digit1' || code === 'Digit2') this.latchedSwap = true;
-      if (code === 'KeyG') this.latchedGrenade = true;
-      if (code === 'KeyF' || code === 'KeyV') this.latchedMelee = true;
-      if (code === 'KeyE') this.latchedInteract = true;
-      if (code === 'KeyR') this.latchedReload = true;
-      if (code === 'ShiftLeft' || code === 'ShiftRight') {
+      const kb = this.keyBindings;
+      if (matchesBinding(code, kb.swap) || code === 'Digit1' || code === 'Digit2') this.latchedSwap = true;
+      if (matchesBinding(code, kb.grenade)) this.latchedGrenade = true;
+      if (matchesBinding(code, kb.melee) || code === 'KeyV') this.latchedMelee = true;
+      if (matchesBinding(code, kb.interact)) this.latchedInteract = true;
+      if (matchesBinding(code, kb.reload)) this.latchedReload = true;
+      if (matchesBinding(code, kb.dash)) {
         e.preventDefault();
         this.latchedDash = true;
       }

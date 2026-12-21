@@ -28,6 +28,15 @@ import { LocalHostClient } from './localHost.ts';
 import { WsNetworkClient } from './network.ts';
 import type { GameTransport } from './network.ts';
 import { ArenaRenderer } from './renderer.ts';
+import {
+  ACTION_LABELS,
+  createDefaultSettings,
+  CROSSHAIR_PRESET_COLORS,
+  formatKeyCode,
+  loadSettings,
+  saveSettings,
+} from './settings.ts';
+import type { ActionKey, CrosshairStyle, GameSettings } from './settings.ts';
 
 interface PendingInput {
   seq: number;
@@ -125,10 +134,16 @@ class NeonArenaApp {
   private matchRecordBroken = { wave: false, kills: false, accuracy: false };
   private bossGhostHp = 100;
   private lastBossId: string | null = null;
+  private settingsOverlayEl!: HTMLElement;
+  private settings: GameSettings = createDefaultSettings();
+  private listeningAction: ActionKey | null = null;
+  private settingsOpen = false;
+  private rebindMessage = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
     this.records = this.loadRecords();
+    this.settings = loadSettings();
     const callbacks = {
       onRoomsList: (rooms: RoomSummary[]) => {
         this.rooms = rooms;
@@ -188,10 +203,11 @@ class NeonArenaApp {
                   Retro 2D Tactical Shooter · Regenerating Shields · Twin-Weapon Loadout
                 </p>
               </div>
-              <div class="flex items-center gap-3 text-xs text-slate-400">
+              <div class="flex items-center gap-2.5 text-xs text-slate-400">
                 <span id="conn-badge" class="font-mono-tabular">Connecting</span>
                 <span aria-hidden="true" class="text-slate-700">·</span>
-                <button id="btn-mute-menu" class="arcade-btn-secondary min-h-[40px] px-4 py-2 rounded-md text-xs font-display font-bold tracking-wide cursor-pointer whitespace-nowrap">Audio On</button>
+                <button id="btn-mute-menu" class="arcade-btn-secondary min-h-[40px] px-3.5 py-2 rounded-md text-xs font-display font-bold tracking-wide cursor-pointer whitespace-nowrap">Audio On</button>
+                <button id="btn-settings-menu" class="arcade-btn-secondary min-h-[40px] px-3.5 py-2 rounded-md text-xs font-display font-bold tracking-wide text-cyan-200 border-cyan-400/40 cursor-pointer whitespace-nowrap">Settings</button>
               </div>
             </header>
 
@@ -325,9 +341,9 @@ class NeonArenaApp {
                 </div>
 
                 <div class="arcade-panel rounded-lg p-4 space-y-2.5">
-                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2">
+                  <div class="flex items-center justify-between border-b border-slate-800/90 pb-2 gap-2">
                     <h2 class="font-display text-base font-bold tracking-wide text-white">Audio Settings</h2>
-                    <span class="text-[11px] font-mono-tabular text-cyan-300/80">Web Audio Synth</span>
+                    <button id="btn-settings-panel" type="button" class="text-[11px] font-mono-tabular text-cyan-300 hover:text-cyan-200 underline underline-offset-2 cursor-pointer whitespace-nowrap">More Settings</button>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div class="arcade-subpanel rounded-md px-3 py-2 flex items-center justify-between gap-2.5">
@@ -354,6 +370,12 @@ class NeonArenaApp {
                 </div>
               </section>
             </div>
+          </div>
+        </div>
+
+        <!-- SETTINGS MODAL OVERLAY (MENU & PAUSE) -->
+        <div id="settings-overlay" class="hidden z-50 fixed inset-0 bg-[#060a12]/88 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+          <div id="settings-card" class="w-full max-w-2xl max-h-[92vh] overflow-y-auto arcade-scroll arcade-panel rounded-lg p-5 sm:p-6 space-y-5">
           </div>
         </div>
 
@@ -508,8 +530,45 @@ class NeonArenaApp {
     this.touchControlsEl = document.getElementById('touch-controls')!;
     this.respawnBannerEl = document.getElementById('respawn-banner')!;
     this.recordsGridEl = document.getElementById('records-grid')!;
+    this.settingsOverlayEl = document.getElementById('settings-overlay')!;
 
     window.addEventListener('keydown', (e) => {
+      if (this.settingsOpen) {
+        if (this.listeningAction) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.code === 'Escape') {
+            this.listeningAction = null;
+            this.rebindMessage = '';
+            this.input.setCaptureSuspended(false);
+            this.renderSettingsModal();
+            return;
+          }
+          if (e.code === 'Tab') return;
+          const targetAction = this.listeningAction;
+          const prevKey = this.settings.keyBindings[targetAction];
+          // If another action already uses this key, swap them cleanly
+          for (const item of ACTION_LABELS) {
+            if (item.key !== targetAction && this.settings.keyBindings[item.key] === e.code) {
+              this.settings.keyBindings[item.key] = prevKey;
+            }
+          }
+          this.settings.keyBindings[targetAction] = e.code;
+          this.listeningAction = null;
+          this.rebindMessage = `${ACTION_LABELS.find((a) => a.key === targetAction)?.label ?? targetAction} bound to ${formatKeyCode(e.code)}`;
+          this.applyAndSaveSettings();
+          this.input.setCaptureSuspended(false);
+          this.renderSettingsModal();
+          return;
+        }
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          this.setSettingsOpen(false);
+          return;
+        }
+        return;
+      }
+
       if (
         this.screen !== 'room' ||
         this.isPaused ||
@@ -533,6 +592,10 @@ class NeonArenaApp {
       () => this.audio.unlock(),
       () => this.updateTouchVisibility(),
       () => {
+        if (this.settingsOpen) {
+          this.setSettingsOpen(false);
+          return;
+        }
         if (this.screen === 'menu' && !this.aboutOverlayEl.classList.contains('hidden')) {
           this.setAboutOpen(false);
           return;
@@ -556,6 +619,7 @@ class NeonArenaApp {
       }
     );
 
+    this.applySettings();
     this.renderMapPreview();
     this.renderPersonalRecords();
     this.bindMenuEvents();
@@ -664,6 +728,8 @@ class NeonArenaApp {
     });
 
     document.getElementById('btn-mute-menu')!.addEventListener('click', () => this.toggleAudioMute());
+    document.getElementById('btn-settings-menu')!.addEventListener('click', () => this.setSettingsOpen(true));
+    document.getElementById('btn-settings-panel')!.addEventListener('click', () => this.setSettingsOpen(true));
     document.getElementById('btn-mute-game')!.addEventListener('click', () => this.toggleAudioMute());
     document.getElementById('btn-toggle-sfx')!.addEventListener('click', () => {
       this.audio.unlock();
@@ -769,6 +835,349 @@ class NeonArenaApp {
     this.setScreen('menu');
     this.renderPersonalRecords();
     this.wsClient.listRooms();
+  }
+
+  private applySettings(): void {
+    this.audio.setSfxVolume(this.settings.sfxVolume);
+    this.audio.setMusicVolume(this.settings.musicVolume);
+    this.renderer.setScreenShakeScale(this.settings.screenShake);
+    this.renderer.setCrosshair(this.settings.crosshairStyle, this.settings.crosshairColor);
+    this.input.setKeyBindings(this.settings.keyBindings);
+    this.lastHudKeys['pause'] = '';
+  }
+
+  private applyAndSaveSettings(): void {
+    this.applySettings();
+    saveSettings(this.settings);
+  }
+
+  private setSettingsOpen(open: boolean): void {
+    this.settingsOpen = open;
+    this.listeningAction = null;
+    this.rebindMessage = '';
+    this.input.setCaptureSuspended(open);
+    this.settingsOverlayEl.classList.toggle('hidden', !open);
+    if (open) {
+      this.renderSettingsModal();
+    } else {
+      this.lastHudKeys['pause'] = '';
+    }
+  }
+
+  private drawCrosshairPreview(): void {
+    const canvas = document.getElementById('settings-crosshair-preview') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle dark grid backdrop
+    ctx.fillStyle = '#070b14';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.1)';
+    ctx.lineWidth = 1;
+    for (let gx = 16; gx < w; gx += 16) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, h);
+      ctx.stroke();
+    }
+    for (let gy = 16; gy < h; gy += 16) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(w, gy);
+      ctx.stroke();
+    }
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const gap = 8;
+    const color = this.settings.crosshairColor;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2.2;
+
+    if (this.settings.crosshairStyle === 'dot') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (this.settings.crosshairStyle === 'ring') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (this.settings.crosshairStyle === 'tshape') {
+      ctx.beginPath();
+      ctx.moveTo(cx - gap - 9, cy);
+      ctx.lineTo(cx - gap, cy);
+      ctx.moveTo(cx + gap, cy);
+      ctx.lineTo(cx + gap + 9, cy);
+      ctx.moveTo(cx, cy + gap);
+      ctx.lineTo(cx, cy + gap + 9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(cx - gap - 8, cy);
+      ctx.lineTo(cx - gap, cy);
+      ctx.moveTo(cx + gap, cy);
+      ctx.lineTo(cx + gap + 8, cy);
+      ctx.moveTo(cx, cy - gap - 8);
+      ctx.lineTo(cx, cy - gap);
+      ctx.moveTo(cx, cy + gap);
+      ctx.lineTo(cx, cy + gap + 8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private renderSettingsModal(): void {
+    const card = document.getElementById('settings-card')!;
+    const styleOptions: Array<{ id: CrosshairStyle; label: string }> = [
+      { id: 'crosshair', label: 'Crosshair' },
+      { id: 'dot', label: 'Dot' },
+      { id: 'ring', label: 'Ring' },
+      { id: 'tshape', label: 'T-Shape' },
+    ];
+
+    card.innerHTML = `
+      <div class="flex items-start justify-between gap-3 border-b border-slate-800/90 pb-3">
+        <div>
+          <div class="text-[11px] font-mono-tabular text-cyan-300/80 uppercase tracking-wider">Preferences · Saved Locally</div>
+          <h2 id="settings-title" class="font-display text-xl sm:text-2xl font-bold tracking-wide text-white mt-0.5">SETTINGS</h2>
+        </div>
+        <button id="btn-settings-close" type="button" class="arcade-btn-secondary min-h-[40px] px-4 py-1.5 rounded-md font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shrink-0">
+          DONE
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <!-- AUDIO & FEEL -->
+        <div class="space-y-4">
+          <div class="arcade-subpanel rounded-md p-3.5 space-y-3">
+            <div class="text-xs font-display font-bold text-slate-200 uppercase tracking-wider">Audio Volume</div>
+
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-xs">
+                <label for="slider-sfx-vol" class="text-slate-300">Sound Effects (SFX)</label>
+                <div class="flex items-center gap-2">
+                  <span id="val-sfx-vol" class="font-mono-tabular text-cyan-300 w-9 text-right">${this.settings.sfxVolume}%</span>
+                  <button id="btn-modal-sfx-toggle" type="button" class="px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${this.audio.sfxEnabled ? 'border-cyan-400/60 text-cyan-200 bg-cyan-500/15' : 'border-slate-700 text-slate-400 bg-slate-900'}">${this.audio.sfxEnabled ? 'ON' : 'OFF'}</button>
+                </div>
+              </div>
+              <input id="slider-sfx-vol" type="range" min="0" max="100" step="1" value="${this.settings.sfxVolume}" class="w-full accent-cyan-400 cursor-pointer" />
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-xs">
+                <label for="slider-music-vol" class="text-slate-300">Synth Track (Music)</label>
+                <div class="flex items-center gap-2">
+                  <span id="val-music-vol" class="font-mono-tabular text-cyan-300 w-9 text-right">${this.settings.musicVolume}%</span>
+                  <button id="btn-modal-music-toggle" type="button" class="px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${this.audio.musicEnabled ? 'border-cyan-400/60 text-cyan-200 bg-cyan-500/15' : 'border-slate-700 text-slate-400 bg-slate-900'}">${this.audio.musicEnabled ? 'ON' : 'OFF'}</button>
+                </div>
+              </div>
+              <input id="slider-music-vol" type="range" min="0" max="100" step="1" value="${this.settings.musicVolume}" class="w-full accent-cyan-400 cursor-pointer" />
+            </div>
+          </div>
+
+          <div class="arcade-subpanel rounded-md p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <label for="slider-shake" class="text-xs font-display font-bold text-slate-200 uppercase tracking-wider">Screen Shake</label>
+              <div class="flex items-center gap-2">
+                <span id="val-shake" class="text-xs font-mono-tabular text-amber-300 w-10 text-right">${this.settings.screenShake === 0 ? 'OFF' : `${this.settings.screenShake}%`}</span>
+                <button id="btn-shake-off" type="button" class="px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${this.settings.screenShake === 0 ? 'border-amber-400/70 text-amber-200 bg-amber-500/20' : 'border-slate-700 text-slate-400 hover:text-white bg-slate-900'}">OFF</button>
+              </div>
+            </div>
+            <input id="slider-shake" type="range" min="0" max="150" step="5" value="${this.settings.screenShake}" class="w-full accent-amber-400 cursor-pointer" />
+            <div class="flex justify-between text-[10px] font-mono-tabular text-slate-500">
+              <span>0%</span><span>100%</span><span>150%</span>
+            </div>
+          </div>
+
+          <div class="arcade-subpanel rounded-md p-3.5 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-display font-bold text-slate-200 uppercase tracking-wider">Crosshair</span>
+              <canvas id="settings-crosshair-preview" width="84" height="56" class="rounded border border-slate-700/90"></canvas>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5">
+              ${styleOptions
+                .map(
+                  (opt) => `<button type="button" data-ch-style="${opt.id}" class="min-h-[34px] px-1.5 py-1 rounded text-[11px] font-display font-bold border cursor-pointer transition-colors ${
+                    this.settings.crosshairStyle === opt.id
+                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-700 bg-slate-900/70 text-slate-400 hover:text-white'
+                  }">${opt.label}</button>`
+                )
+                .join('')}
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                ${CROSSHAIR_PRESET_COLORS.map(
+                  (hex) => `<button type="button" data-ch-color="${hex}" aria-label="Crosshair color ${hex}" class="w-6 h-6 rounded-full border-2 cursor-pointer transition-transform hover:scale-110 ${
+                    this.settings.crosshairColor.toLowerCase() === hex.toLowerCase() ? 'border-white scale-110' : 'border-slate-700'
+                  }" style="background:${hex}"></button>`
+                ).join('')}
+              </div>
+              <label class="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                <span>Custom</span>
+                <input id="input-ch-color" type="color" value="${this.settings.crosshairColor}" class="w-7 h-7 p-0 border-0 bg-transparent cursor-pointer" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- KEY BINDINGS -->
+        <div class="arcade-subpanel rounded-md p-3.5 space-y-2.5 flex flex-col justify-between">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-display font-bold text-slate-200 uppercase tracking-wider">Action Key Bindings</span>
+              <span class="text-[10px] font-mono-tabular text-slate-500">Click to remap</span>
+            </div>
+            <div class="space-y-1.5">
+              ${ACTION_LABELS.map((item) => {
+                const isListening = this.listeningAction === item.key;
+                const keyLabel = formatKeyCode(this.settings.keyBindings[item.key]);
+                return `<div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-slate-900/70 border border-slate-800/90">
+                  <div>
+                    <div class="text-xs font-medium text-white">${item.label}</div>
+                    <div class="text-[10px] text-slate-500">${item.hint}</div>
+                  </div>
+                  <button type="button" data-rebind="${item.key}" class="min-h-[34px] min-w-[92px] px-2.5 py-1 rounded font-mono-tabular text-[11px] font-bold border cursor-pointer transition-colors ${
+                    isListening
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse'
+                      : 'border-cyan-500/45 bg-slate-950/90 text-cyan-200 hover:border-cyan-300'
+                  }">${isListening ? 'Press key...' : keyLabel}</button>
+                </div>`;
+              }).join('')}
+            </div>
+            <div class="text-[11px] font-mono-tabular min-h-[16px] ${this.listeningAction ? 'text-amber-300' : 'text-emerald-300'}">
+              ${this.listeningAction ? 'Press any key to bind (Esc to cancel).' : this.escapeHtml(this.rebindMessage)}
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-slate-800/90 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>Move: WASD / Arrows · Aim: Mouse</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="pt-2 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
+        <button id="btn-settings-reset" type="button" class="arcade-btn-secondary min-h-[40px] px-4 py-2 rounded-md text-xs font-display font-bold text-slate-300 hover:text-white cursor-pointer">
+          Reset Defaults
+        </button>
+        <button id="btn-settings-done-bottom" type="button" class="arcade-btn-primary min-h-[40px] px-5 py-2 rounded-md text-xs font-display font-bold tracking-wide cursor-pointer">
+          Save & Close
+        </button>
+      </div>
+    `;
+
+    this.drawCrosshairPreview();
+
+    document.getElementById('btn-settings-close')!.addEventListener('click', () => this.setSettingsOpen(false));
+    document.getElementById('btn-settings-done-bottom')!.addEventListener('click', () => this.setSettingsOpen(false));
+
+    const sfxSlider = document.getElementById('slider-sfx-vol') as HTMLInputElement;
+    const sfxVal = document.getElementById('val-sfx-vol')!;
+    sfxSlider.addEventListener('input', () => {
+      const v = Number(sfxSlider.value);
+      this.settings.sfxVolume = v;
+      sfxVal.textContent = `${v}%`;
+      this.applyAndSaveSettings();
+    });
+    sfxSlider.addEventListener('change', () => {
+      this.audio.unlock();
+      if (this.audio.sfxEnabled && this.settings.sfxVolume > 0) this.audio.playUiConfirm();
+    });
+
+    const musicSlider = document.getElementById('slider-music-vol') as HTMLInputElement;
+    const musicVal = document.getElementById('val-music-vol')!;
+    musicSlider.addEventListener('input', () => {
+      const v = Number(musicSlider.value);
+      this.settings.musicVolume = v;
+      musicVal.textContent = `${v}%`;
+      this.applyAndSaveSettings();
+    });
+
+    document.getElementById('btn-modal-sfx-toggle')!.addEventListener('click', () => {
+      this.audio.unlock();
+      const on = this.audio.toggleSfx();
+      if (on) this.audio.playUiConfirm();
+      this.syncAudioControls();
+      this.renderSettingsModal();
+    });
+
+    document.getElementById('btn-modal-music-toggle')!.addEventListener('click', () => {
+      this.audio.unlock();
+      this.audio.toggleMusic();
+      this.syncAudioControls();
+      this.renderSettingsModal();
+    });
+
+    const shakeSlider = document.getElementById('slider-shake') as HTMLInputElement;
+    const shakeVal = document.getElementById('val-shake')!;
+    shakeSlider.addEventListener('input', () => {
+      const v = Number(shakeSlider.value);
+      this.settings.screenShake = v;
+      shakeVal.textContent = v === 0 ? 'OFF' : `${v}%`;
+      this.applyAndSaveSettings();
+    });
+
+    document.getElementById('btn-shake-off')!.addEventListener('click', () => {
+      this.settings.screenShake = 0;
+      this.applyAndSaveSettings();
+      this.renderSettingsModal();
+    });
+
+    card.querySelectorAll<HTMLButtonElement>('[data-ch-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const s = btn.getAttribute('data-ch-style') as CrosshairStyle;
+        this.settings.crosshairStyle = s;
+        this.applyAndSaveSettings();
+        this.renderSettingsModal();
+      });
+    });
+
+    card.querySelectorAll<HTMLButtonElement>('[data-ch-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hex = btn.getAttribute('data-ch-color')!;
+        this.settings.crosshairColor = hex;
+        this.applyAndSaveSettings();
+        this.renderSettingsModal();
+      });
+    });
+
+    const colorInput = document.getElementById('input-ch-color') as HTMLInputElement;
+    colorInput.addEventListener('input', () => {
+      this.settings.crosshairColor = colorInput.value;
+      this.applyAndSaveSettings();
+      this.drawCrosshairPreview();
+    });
+
+    card.querySelectorAll<HTMLButtonElement>('[data-rebind]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.getAttribute('data-rebind') as ActionKey;
+        this.listeningAction = this.listeningAction === action ? null : action;
+        this.rebindMessage = '';
+        this.input.setCaptureSuspended(true);
+        this.renderSettingsModal();
+      });
+    });
+
+    document.getElementById('btn-settings-reset')!.addEventListener('click', () => {
+      this.settings = createDefaultSettings();
+      this.listeningAction = null;
+      this.rebindMessage = 'Defaults restored.';
+      this.applyAndSaveSettings();
+      this.renderSettingsModal();
+    });
   }
 
   private setAboutOpen(open: boolean): void {
@@ -1542,7 +1951,7 @@ class NeonArenaApp {
             <span class="${local.dashCooldown <= 0 ? 'text-cyan-300 font-bold' : 'text-slate-400'}">${
               local.dashCooldown <= 0 ? 'DASH READY' : `DASH ${local.dashCooldown.toFixed(1)}s`
             }</span>
-            <span class="text-slate-500">SHIFT</span>
+            <span class="text-slate-500">${formatKeyCode(this.settings.keyBindings.dash)}</span>
           </div>
           <div class="w-full h-1.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800">
             <div class="h-full ${local.dashCooldown <= 0 ? 'bg-cyan-400' : 'bg-amber-400/80'} transition-[width] duration-75" style="width:${
@@ -1665,12 +2074,15 @@ class NeonArenaApp {
             <span class="hidden sm:inline text-xs font-mono-tabular opacity-75">(Esc)</span>
           </button>
 
-          <div class="grid grid-cols-3 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button id="btn-pause-sfx" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold cursor-pointer whitespace-nowrap ${this.audio.sfxEnabled ? 'border-cyan-400/50 text-cyan-200' : 'text-slate-400'}">
               ${this.audio.sfxEnabled ? 'SFX: On' : 'SFX: Off'}
             </button>
             <button id="btn-pause-music" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold cursor-pointer whitespace-nowrap ${this.audio.musicEnabled ? 'border-cyan-400/50 text-cyan-200' : 'text-slate-400'}">
               ${this.audio.musicEnabled ? 'Synth: On' : 'Synth: Off'}
+            </button>
+            <button id="btn-pause-settings" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold text-cyan-200 border-cyan-400/40 cursor-pointer whitespace-nowrap">
+              Settings
             </button>
             <button id="btn-pause-scores" class="arcade-btn-secondary min-h-[44px] px-2 py-2 rounded-md text-xs font-display font-bold cursor-pointer whitespace-nowrap">
               Scores
@@ -1682,12 +2094,13 @@ class NeonArenaApp {
           <div class="text-xs font-display font-bold text-slate-200">Quick Controls</div>
           <div class="grid grid-cols-2 gap-y-1.5 gap-x-3 text-[11px] text-slate-300">
             <div><span class="font-mono-tabular text-cyan-300">WASD</span> Move</div>
-            <div><span class="font-mono-tabular text-cyan-300">Shift</span> Dash</div>
+            <div><span class="font-mono-tabular text-cyan-300">${formatKeyCode(this.settings.keyBindings.dash)}</span> Dash</div>
             <div><span class="font-mono-tabular text-cyan-300">LMB</span> Aim & Fire</div>
-            <div><span class="font-mono-tabular text-cyan-300">Q / Wheel</span> Swap</div>
-            <div><span class="font-mono-tabular text-cyan-300">R</span> Reload</div>
-            <div><span class="font-mono-tabular text-cyan-300">G</span> Frag Grenade</div>
-            <div><span class="font-mono-tabular text-cyan-300">F / RMB</span> Melee</div>
+            <div><span class="font-mono-tabular text-cyan-300">${formatKeyCode(this.settings.keyBindings.swap)} / Wheel</span> Swap</div>
+            <div><span class="font-mono-tabular text-cyan-300">${formatKeyCode(this.settings.keyBindings.reload)}</span> Reload</div>
+            <div><span class="font-mono-tabular text-cyan-300">${formatKeyCode(this.settings.keyBindings.grenade)}</span> Frag Grenade</div>
+            <div><span class="font-mono-tabular text-cyan-300">${formatKeyCode(this.settings.keyBindings.melee)} / RMB</span> Melee</div>
+            <div><span class="font-mono-tabular text-cyan-300">${formatKeyCode(this.settings.keyBindings.interact)}</span> Interact</div>
           </div>
         </div>
 
@@ -1711,6 +2124,9 @@ class NeonArenaApp {
           this.audio.unlock();
           this.audio.toggleMusic();
           this.syncAudioControls();
+        });
+        document.getElementById('btn-pause-settings')!.addEventListener('click', () => {
+          this.setSettingsOpen(true);
         });
         document.getElementById('btn-pause-scores')!.addEventListener('click', () => {
           this.setPaused(false);

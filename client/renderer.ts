@@ -5,6 +5,7 @@ import {
   DEATH_CAM_TIME,
   PLAYER_RADIUS,
 } from '../shared/types.ts';
+import type { CrosshairStyle } from './settings.ts';
 import type {
   GameEvent,
   MapDefinition,
@@ -236,8 +237,25 @@ export class ArenaRenderer {
     this.ctx.imageSmoothingQuality = 'high';
   }
 
+  private screenShakeScale = 1.0;
+  private crosshairStyle: CrosshairStyle = 'crosshair';
+  private crosshairColor = '#22d3ee';
+
+  setScreenShakeScale(pct: number): void {
+    this.screenShakeScale = Math.max(0, Math.min(1.5, pct / 100));
+    if (this.screenShakeScale === 0) {
+      this.shakeTrauma = 0;
+    }
+  }
+
+  setCrosshair(style: CrosshairStyle, color: string): void {
+    this.crosshairStyle = style;
+    this.crosshairColor = color;
+  }
+
   addShake(amount: number): void {
-    this.shakeTrauma = Math.min(1, this.shakeTrauma + amount);
+    if (this.screenShakeScale <= 0) return;
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + amount * this.screenShakeScale);
   }
 
   clearDeathCam(): void {
@@ -3624,24 +3642,54 @@ export class ArenaRenderer {
     const gap = 3 + w.spread * 36 + this.crosshairRecoil * 4.5;
     const x = cx;
     const y = cy;
+    const mainColor = local.reloadTimer > 0 ? '#fbbf24' : this.crosshairColor;
+    const style = this.crosshairStyle;
 
-    ctx.strokeStyle = local.reloadTimer > 0 ? '#fbbf24' : '#e2e8f0';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x - gap - 4, y);
-    ctx.lineTo(x - gap, y);
-    ctx.moveTo(x + gap, y);
-    ctx.lineTo(x + gap + 4, y);
-    ctx.moveTo(x, y - gap - 4);
-    ctx.lineTo(x, y - gap);
-    ctx.moveTo(x, y + gap);
-    ctx.lineTo(x, y + gap + 4);
-    ctx.stroke();
+    ctx.strokeStyle = mainColor;
+    ctx.fillStyle = mainColor;
+    ctx.lineWidth = 1.25;
 
-    ctx.fillStyle = local.reloadTimer > 0 ? '#fbbf24' : '#22d3ee';
-    ctx.beginPath();
-    ctx.arc(x, y, 0.9, 0, Math.PI * 2);
-    ctx.fill();
+    if (style === 'dot') {
+      ctx.beginPath();
+      ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    } else if (style === 'ring') {
+      ctx.beginPath();
+      ctx.arc(x, y, gap + 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (style === 'tshape') {
+      ctx.beginPath();
+      ctx.moveTo(x - gap - 4.5, y);
+      ctx.lineTo(x - gap, y);
+      ctx.moveTo(x + gap, y);
+      ctx.lineTo(x + gap + 4.5, y);
+      ctx.moveTo(x, y + gap);
+      ctx.lineTo(x, y + gap + 4.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(x - gap - 4, y);
+      ctx.lineTo(x - gap, y);
+      ctx.moveTo(x + gap, y);
+      ctx.lineTo(x + gap + 4, y);
+      ctx.moveTo(x, y - gap - 4);
+      ctx.lineTo(x, y - gap);
+      ctx.moveTo(x, y + gap);
+      ctx.lineTo(x, y + gap + 4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     if (this.hitMarkerTimer > 0) {
       this.drawHitMarker(x, y);
