@@ -14,6 +14,7 @@ export const OVERSHIELD_DECAY_RATE = 4.5;
 export const DEATH_CAM_TIME = 1.6;
 export const RESPAWN_TIME = 3.0;
 export const MAX_GRENADES = 2;
+export const UPGRADE_PICK_TIMEOUT = 15;
 export const DASH_COOLDOWN = 2.4;
 export const DASH_DURATION = 0.14;
 export const DASH_SPEED = 480;
@@ -26,6 +27,59 @@ export type TeamId = 0 | 1 | 2; // 0 = neutral/FFA, 1 = Alpha (Cyan), 2 = Bravo 
 export type WeaponId = 'assault_rifle' | 'pistol' | 'shotgun' | 'plasma_launcher' | 'sniper';
 export type PickupType = 'weapon' | 'ammo' | 'health' | 'speed' | 'overshield';
 export type EnemyArchetype = 'chaser' | 'shooter' | 'tank' | 'boss';
+export type UpgradeId =
+  | 'fast_reload'
+  | 'max_shield'
+  | 'big_grenades'
+  | 'damage_boost'
+  | 'move_speed'
+  | 'vitality'
+  | 'dash_cooldown'
+  | 'shield_regen';
+
+export interface UpgradeOption {
+  id: UpgradeId;
+  title: string;
+  effect: string;
+  accent: string;
+}
+
+export interface PlayerUpgrades {
+  reloadMult: number;
+  damageMult: number;
+  speedMult: number;
+  dashCooldownMult: number;
+  grenadeRadiusMult: number;
+  grenadeDamageMult: number;
+  shieldRegenMult: number;
+  maxGrenades: number;
+  picks: number;
+}
+
+export const SURVIVAL_UPGRADES: UpgradeOption[] = [
+  { id: 'fast_reload', title: 'Quick Mag', effect: '-20% Reload Time', accent: '#38bdf8' },
+  { id: 'max_shield', title: 'Aegis Core', effect: '+25 Max Shield & Recharge', accent: '#22d3ee' },
+  { id: 'big_grenades', title: 'Cluster Frag', effect: '+30% Blast Radius & +1 Frag', accent: '#fbbf24' },
+  { id: 'damage_boost', title: 'Overclock', effect: '+12% Weapon Damage', accent: '#fb7185' },
+  { id: 'move_speed', title: 'Servo Boots', effect: '+10% Move Speed', accent: '#34d399' },
+  { id: 'vitality', title: 'Nano Armor', effect: '+25 Max HP & Full Heal', accent: '#4ade80' },
+  { id: 'dash_cooldown', title: 'Ion Thruster', effect: '-20% Dash Cooldown', accent: '#a78bfa' },
+  { id: 'shield_regen', title: 'Flux Cell', effect: '+35% Shield Recharge Rate', accent: '#67e8f9' },
+];
+
+export function createDefaultUpgrades(): PlayerUpgrades {
+  return {
+    reloadMult: 1,
+    damageMult: 1,
+    speedMult: 1,
+    dashCooldownMult: 1,
+    grenadeRadiusMult: 1,
+    grenadeDamageMult: 1,
+    shieldRegenMult: 1,
+    maxGrenades: MAX_GRENADES,
+    picks: 0,
+  };
+}
 
 export interface Vec2 {
   x: number;
@@ -111,6 +165,7 @@ export interface PlayerState {
   ping: number;
   connected: boolean;
   lastProcessedSeq: number;
+  upgrades: PlayerUpgrades;
   // Boss telemetry
   bossPhase?: 'idle' | 'charge_windup' | 'charging' | 'barrage_windup' | 'burst';
   bossPhaseTimer?: number;
@@ -189,7 +244,8 @@ export type GameEvent =
   | { type: 'killstreak'; playerId: string; playerName: string; label: string; tier: number }
   | { type: 'pickup'; x: number; y: number; playerId: string; label: string }
   | { type: 'flag'; team: 1 | 2; action: 'taken' | 'dropped' | 'returned' | 'captured'; actorName: string }
-  | { type: 'wave'; wave: number; boss: boolean };
+  | { type: 'wave'; wave: number; boss: boolean }
+  | { type: 'upgrade_picked'; playerId: string; upgradeId: UpgradeId; title: string };
 
 export interface InputFrame {
   seq: number;
@@ -317,6 +373,9 @@ export interface WorldSnapshot {
   scoreLimit: number;
   wave: number;
   waveEnemiesRemaining: number;
+  upgradeChoiceActive: boolean;
+  upgradeTimer: number;
+  upgradeOffers: Record<string, UpgradeId[]>;
   winnerText: string | null;
   players: PlayerState[];
   projectiles: ProjectileState[];
@@ -337,6 +396,7 @@ export type ClientMessage =
   | { type: 'start_match' }
   | { type: 'restart_match' }
   | { type: 'switch_team'; team: TeamId }
+  | { type: 'pick_upgrade'; upgradeId: UpgradeId }
   | { type: 'input'; input: InputFrame }
   | { type: 'ping'; clientTime: number };
 

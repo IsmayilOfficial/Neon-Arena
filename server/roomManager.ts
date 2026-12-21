@@ -179,6 +179,18 @@ export class RoomManager {
         break;
       }
 
+      case 'pick_upgrade': {
+        const tok = this.wsToToken.get(ws);
+        if (!tok) return;
+        const sess = this.sessions.get(tok);
+        if (!sess?.roomCode) return;
+        const entry = this.rooms.get(sess.roomCode);
+        if (entry && typeof msg.upgradeId === 'string') {
+          entry.game.pickUpgrade(sess.playerId, msg.upgradeId);
+        }
+        break;
+      }
+
       case 'input': {
         const tok = this.wsToToken.get(ws);
         if (!tok) return;

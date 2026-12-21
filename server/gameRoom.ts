@@ -12,13 +12,16 @@ import {
 } from '../shared/simulation.ts';
 import { segmentIntersectsAABB, SpatialGrid } from '../shared/spatial.ts';
 import {
+  createDefaultUpgrades,
   DEATH_CAM_TIME,
   MAX_GRENADES,
   MAX_HP,
   MAX_OVERSHIELD,
   PLAYER_RADIUS,
   RESPAWN_TIME,
+  SURVIVAL_UPGRADES,
   TICK_DT,
+  UPGRADE_PICK_TIMEOUT,
 } from '../shared/types.ts';
 import type {
   BarrelState,
@@ -36,6 +39,7 @@ import type {
   Rect,
   RoomConfig,
   TeamId,
+  UpgradeId,
   WeaponId,
   WorldSnapshot,
 } from '../shared/types.ts';
@@ -115,6 +119,9 @@ export class GameRoom {
   wave = 0;
   waveSpawnQueue: EnemyArchetype[] = [];
   waveCooldown = 0;
+  upgradeChoiceActive = false;
+  upgradeTimer = 0;
+  upgradeOffers = new Map<string, UpgradeId[]>();
 
   constructor(code: string, config: RoomConfig) {
     this.code = code;
@@ -135,6 +142,9 @@ export class GameRoom {
     this.wave = 0;
     this.waveSpawnQueue = [];
     this.waveCooldown = 0;
+    this.upgradeChoiceActive = false;
+    this.upgradeTimer = 0;
+    this.upgradeOffers.clear();
 
     this.scoreLimit =
       this.config.mode === 'ffa'
@@ -262,6 +272,7 @@ export class GameRoom {
       ping: 0,
       connected: true,
       lastProcessedSeq: 0,
+      upgrades: createDefaultUpgrades(),
     };
     this.players.set(id, player);
     this.inputQueues.set(id, []);
@@ -276,6 +287,7 @@ export class GameRoom {
     this.latestInputs.delete(id);
     this.prevFireHeld.delete(id);
     this.killStreaks.delete(id);
+    this.upgradeOffers.delete(id);
     this.prevInteractHeld.delete(id);
     this.prevSwapHeld.delete(id);
     this.prevGrenadeHeld.delete(id);
@@ -283,6 +295,11 @@ export class GameRoom {
     this.botMemories.delete(id);
     this.clearHazardCooldownsForPlayer(id);
     this.syncBotsToTarget();
+    if (this.upgradeChoiceActive && this.upgradeOffers.size === 0 && this.phase === 'playing') {
+      this.upgradeChoiceActive = false;
+      this.upgradeTimer = 0;
+      this.startNextWave();
+    }
   }
 
   private clearHazardCooldownsForPlayer(playerId: string): void {
@@ -399,6 +416,7 @@ export class GameRoom {
         ping: 0,
         connected: true,
         lastProcessedSeq: 0,
+        upgrades: createDefaultUpgrades(),
       };
       this.players.set(botId, bot);
       this.botMemories.set(botId, createBotMemory());
@@ -428,6 +446,9 @@ export class GameRoom {
     this.syncBotsToTarget();
 
     for (const p of this.players.values()) {
+      p.upgrades = createDefaultUpgrades();
+      p.maxHp = MAX_HP;
+      p.maxShield = getDefaultMaxShield(p.isBot, p.botRole);
       this.respawnPlayer(p, true);
       p.kills = 0;
       p.deaths = 0;
@@ -525,6 +546,7 @@ export class GameRoom {
       ping: 0,
       connected: true,
       lastProcessedSeq: 0,
+      upgrades: createDefaultUpgrades(),
       bossPhase: role === 'boss' ? 'idle' : undefined,
       bossPhaseTimer: role === 'boss' ? 1.5 : undefined,
     };
@@ -548,7 +570,6 @@ export class GameRoom {
   stepTick(): WorldSnapshot {
     this.tick += 1;
     const dt = TICK_DT;
-    this.pendingEvents = [];
 
     const hasConnectedHuman = Array.from(this.players.values()).some(
       (p) => !p.isBot && p.connected
@@ -563,6 +584,9 @@ export class GameRoom {
         }
       } else {
         this.stepSurvivalDirector(dt);
+        if (this.upgradeChoiceActive) {
+          return this.buildSnapshot(true);
+        }
       }
 
       this.stepHazards(dt);
@@ -680,10 +704,40 @@ export class GameRoom {
       this.checkWinConditions();
     }
 
-    return this.buildSnapshot();
+    return this.buildSnapshot(true);
   }
 
   private stepSurvivalDirector(dt: number): void {
+    if (this.upgradeChoiceActive) {
+      // Remove disconnected/departed humans so they can't stall selection
+      for (const pid of Array.from(this.upgradeOffers.keys())) {
+        const p = this.players.get(pid);
+        if (!p || !p.connected) {
+          this.upgradeOffers.delete(pid);
+        }
+      }
+
+      this.upgradeTimer = Math.max(0, this.upgradeTimer - dt);
+      if (this.upgradeTimer <= 0) {
+        // Time limit hit: auto-select a random option from each unpicked offer
+        for (const [pid, opts] of Array.from(this.upgradeOffers.entries())) {
+          if (opts.length > 0) {
+            const pick = opts[Math.floor(Math.random() * opts.length)];
+            this.applyPlayerUpgrade(pid, pick);
+          } else {
+            this.upgradeOffers.delete(pid);
+          }
+        }
+      }
+
+      if (this.upgradeOffers.size === 0) {
+        this.upgradeChoiceActive = false;
+        this.upgradeTimer = 0;
+        this.startNextWave();
+      }
+      return;
+    }
+
     const humansAlive = Array.from(this.players.values()).some((p) => !p.isBot && p.alive);
     const humansPresent = Array.from(this.players.values()).some((p) => !p.isBot);
     if (humansPresent && !humansAlive) {
@@ -710,8 +764,109 @@ export class GameRoom {
           this.respawnPlayer(p, false);
         }
       }
+      if (this.wave > 0 && humansPresent) {
+        this.beginUpgradePhase();
+      } else {
+        this.startNextWave();
+      }
+    }
+  }
+
+  private beginUpgradePhase(): void {
+    this.projectiles = [];
+    this.grenades = [];
+    this.upgradeOffers.clear();
+
+    const pool = SURVIVAL_UPGRADES.map((u) => u.id);
+    for (const p of this.players.values()) {
+      if (p.isBot || !p.connected) continue;
+      // Fisher-Yates shuffle a copy to pick 3 distinct random upgrades
+      const shuffled = [...pool];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      this.upgradeOffers.set(p.id, shuffled.slice(0, 3));
+    }
+
+    if (this.upgradeOffers.size === 0) {
+      this.startNextWave();
+      return;
+    }
+
+    this.upgradeChoiceActive = true;
+    this.upgradeTimer = UPGRADE_PICK_TIMEOUT;
+  }
+
+  pickUpgrade(playerId: string, upgradeId: UpgradeId): boolean {
+    if (
+      this.phase !== 'playing' ||
+      this.config.mode !== 'survival' ||
+      !this.upgradeChoiceActive
+    ) {
+      return false;
+    }
+    const offered = this.upgradeOffers.get(playerId);
+    if (!offered || !offered.includes(upgradeId)) return false;
+
+    const applied = this.applyPlayerUpgrade(playerId, upgradeId);
+    if (this.upgradeOffers.size === 0) {
+      this.upgradeChoiceActive = false;
+      this.upgradeTimer = 0;
       this.startNextWave();
     }
+    return applied;
+  }
+
+  private applyPlayerUpgrade(playerId: string, upgradeId: UpgradeId): boolean {
+    const p = this.players.get(playerId);
+    this.upgradeOffers.delete(playerId);
+    if (!p) return false;
+
+    const u = p.upgrades;
+    const def = SURVIVAL_UPGRADES.find((item) => item.id === upgradeId);
+    if (!def) return false;
+
+    switch (upgradeId) {
+      case 'fast_reload':
+        u.reloadMult = Math.max(0.35, Number((u.reloadMult * 0.8).toFixed(3)));
+        break;
+      case 'max_shield':
+        p.maxShield += 25;
+        p.shield = Math.max(p.shield, p.maxShield);
+        break;
+      case 'big_grenades':
+        u.grenadeRadiusMult = Math.min(2.2, Number((u.grenadeRadiusMult * 1.3).toFixed(3)));
+        u.grenadeDamageMult = Math.min(2.0, Number((u.grenadeDamageMult * 1.15).toFixed(3)));
+        u.maxGrenades = Math.min(6, u.maxGrenades + 1);
+        p.grenades = Math.min(u.maxGrenades, p.grenades + 1);
+        break;
+      case 'damage_boost':
+        u.damageMult = Math.min(2.5, Number((u.damageMult * 1.12).toFixed(3)));
+        break;
+      case 'move_speed':
+        u.speedMult = Math.min(1.55, Number((u.speedMult * 1.1).toFixed(3)));
+        break;
+      case 'vitality':
+        p.maxHp += 25;
+        p.hp = p.maxHp;
+        break;
+      case 'dash_cooldown':
+        u.dashCooldownMult = Math.max(0.4, Number((u.dashCooldownMult * 0.8).toFixed(3)));
+        break;
+      case 'shield_regen':
+        u.shieldRegenMult = Math.min(3.0, Number((u.shieldRegenMult * 1.35).toFixed(3)));
+        break;
+    }
+    u.picks += 1;
+
+    this.pendingEvents.push({
+      type: 'upgrade_picked',
+      playerId: p.id,
+      upgradeId,
+      title: def.title,
+    });
+    return true;
   }
 
   private stepPlayerCooldowns(p: PlayerState, dt: number): void {
@@ -761,8 +916,9 @@ export class GameRoom {
     // Reload
     const slot = p.weapons[p.activeSlot];
     const cfg = WEAPONS[slot.id];
+    const reloadDur = cfg.reloadTime * p.upgrades.reloadMult;
     if (input.reload && p.reloadTimer <= 0 && slot.mag < cfg.magSize && slot.reserve > 0) {
-      p.reloadTimer = cfg.reloadTime;
+      p.reloadTimer = reloadDur;
     }
 
     // Melee attack
@@ -781,7 +937,7 @@ export class GameRoom {
       if (slot.mag > 0) {
         this.fireWeapon(p);
       } else if (slot.reserve > 0) {
-        p.reloadTimer = cfg.reloadTime;
+        p.reloadTimer = reloadDur;
       }
     }
   }
@@ -795,7 +951,7 @@ export class GameRoom {
 
     // Auto-reload when magazine hits zero
     if (slot.mag === 0 && slot.reserve > 0) {
-      p.reloadTimer = cfg.reloadTime;
+      p.reloadTimer = cfg.reloadTime * p.upgrades.reloadMult;
     }
 
     const isMoving = Math.hypot(p.vx, p.vy) > 25;
@@ -808,6 +964,7 @@ export class GameRoom {
     const wallCheck = this.grid.segmentHitsWall(p.x, p.y, spawnX, spawnY, 2);
     const safeX = wallCheck.hit ? p.x + Math.cos(p.aimAngle) * 4 : spawnX;
     const safeY = wallCheck.hit ? p.y + Math.sin(p.aimAngle) * 4 : spawnY;
+    const scaledDamage = Math.round(cfg.damage * p.upgrades.damageMult);
 
     for (let i = 0; i < cfg.pellets; i++) {
       const offset = (Math.random() - 0.5) * 2 * totalSpread;
@@ -823,7 +980,7 @@ export class GameRoom {
         prevY: p.y,
         vx: Math.cos(angle) * cfg.projectileSpeed,
         vy: Math.sin(angle) * cfg.projectileSpeed,
-        damage: cfg.damage,
+        damage: scaledDamage,
         shieldMultiplier: cfg.shieldMultiplier,
         splashRadius: cfg.splashRadius,
         knockback: cfg.knockback,
@@ -1155,11 +1312,14 @@ export class GameRoom {
         this.hazards
       );
       if (exploded) {
+        const ownerUpg = this.players.get(g.ownerId)?.upgrades;
+        const gRadius = Math.round(GRENADE_CONFIG.splashRadius * (ownerUpg?.grenadeRadiusMult ?? 1));
+        const gDamage = Math.round(GRENADE_CONFIG.maxDamage * (ownerUpg?.grenadeDamageMult ?? 1));
         this.detonateSplash(
           g.x,
           g.y,
-          GRENADE_CONFIG.splashRadius,
-          GRENADE_CONFIG.maxDamage,
+          gRadius,
+          gDamage,
           GRENADE_CONFIG.shieldMultiplier,
           GRENADE_CONFIG.knockback,
           g.ownerId,
@@ -1599,11 +1759,11 @@ export class GameRoom {
           const needsAmmo =
             s0.reserve < WEAPONS[s0.id].reserveMax ||
             s1.reserve < WEAPONS[s1.id].reserveMax ||
-            p.grenades < MAX_GRENADES;
+            p.grenades < p.upgrades.maxGrenades;
           if (needsAmmo) {
             s0.reserve = WEAPONS[s0.id].reserveMax;
             s1.reserve = WEAPONS[s1.id].reserveMax;
-            p.grenades = MAX_GRENADES;
+            p.grenades = p.upgrades.maxGrenades;
             pickup.active = false;
             pickup.respawnTimer = PICKUP_RESPAWN.ammo;
             this.pendingEvents.push({
@@ -1800,7 +1960,7 @@ export class GameRoom {
     if (resetLoadout || !p.isBot) {
       p.weapons = [createWeaponSlot('assault_rifle'), createWeaponSlot('pistol')];
       p.activeSlot = 0;
-      p.grenades = MAX_GRENADES;
+      p.grenades = p.upgrades.maxGrenades;
     }
   }
 
@@ -1830,10 +1990,20 @@ export class GameRoom {
     return { x: best.x, y: best.y };
   }
 
-  buildSnapshot(): WorldSnapshot {
+  buildSnapshot(clearEvents = false): WorldSnapshot {
     const waveEnemiesRemaining =
       this.waveSpawnQueue.length +
       Array.from(this.players.values()).filter((p) => p.isBot && p.botRole && p.alive).length;
+
+    const upgradeOffersObj: Record<string, UpgradeId[]> = {};
+    for (const [pid, opts] of this.upgradeOffers.entries()) {
+      upgradeOffersObj[pid] = [...opts];
+    }
+
+    const events = clearEvents ? this.pendingEvents : [...this.pendingEvents];
+    if (clearEvents) {
+      this.pendingEvents = [];
+    }
 
     return {
       tick: this.tick,
@@ -1847,9 +2017,13 @@ export class GameRoom {
       scoreLimit: this.scoreLimit,
       wave: this.wave,
       waveEnemiesRemaining,
+      upgradeChoiceActive: this.upgradeChoiceActive,
+      upgradeTimer: Math.ceil(this.upgradeTimer),
+      upgradeOffers: upgradeOffersObj,
       winnerText: this.winnerText,
       players: Array.from(this.players.values()).map((p) => ({
         ...p,
+        upgrades: { ...p.upgrades },
         weapons: [
           { ...p.weapons[0] },
           { ...p.weapons[1] },
@@ -1861,7 +2035,7 @@ export class GameRoom {
       barrels: this.barrels.map((b) => ({ ...b })),
       hazards: this.hazards.map((h) => ({ ...h })),
       flags: this.flags.map((fl) => ({ ...fl })),
-      events: this.pendingEvents,
+      events,
       killFeed: [...this.killFeed],
     };
   }

@@ -78,7 +78,8 @@ export function stepPlayerDash(
       dx = Math.cos(player.aimAngle);
       dy = Math.sin(player.aimAngle);
     }
-    player.dashCooldown = DASH_COOLDOWN;
+    const dashCdMult = player.upgrades?.dashCooldownMult ?? 1;
+    player.dashCooldown = DASH_COOLDOWN * dashCdMult;
     player.dashTimer = DASH_DURATION;
     player.vx = dx * DASH_SPEED;
     player.vy = dy * DASH_SPEED;
@@ -114,7 +115,8 @@ export function stepPlayerMovement(
       ? 0.8
       : 1.0;
 
-  const targetSpeed = BASE_MOVE_SPEED * activeWeapon.moveSpeedMult * speedBoost * roleMult;
+  const upgradeSpeed = player.upgrades?.speedMult ?? 1.0;
+  const targetSpeed = BASE_MOVE_SPEED * activeWeapon.moveSpeedMult * speedBoost * upgradeSpeed * roleMult;
 
   let mx = input.moveX;
   let my = input.moveY;
@@ -253,7 +255,8 @@ export function stepPlayerVitals(player: PlayerState, dt: number): void {
     player.shield < player.maxShield &&
     player.maxShield > 0
   ) {
-    player.shield = Math.min(player.maxShield, player.shield + SHIELD_RECHARGE_RATE * dt);
+    const regenMult = player.upgrades?.shieldRegenMult ?? 1.0;
+    player.shield = Math.min(player.maxShield, player.shield + SHIELD_RECHARGE_RATE * regenMult * dt);
   }
 }
 

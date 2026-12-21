@@ -1,6 +1,6 @@
 import { GameRoom } from '../server/gameRoom.ts';
 import { TICK_RATE } from '../shared/types.ts';
-import type { InputFrame, RoomConfig, TeamId } from '../shared/types.ts';
+import type { InputFrame, RoomConfig, TeamId, UpgradeId } from '../shared/types.ts';
 import type { GameTransport, TransportCallbacks } from './network.ts';
 
 /**
@@ -67,6 +67,10 @@ export class LocalHostClient implements GameTransport {
 
   switchTeam(team: TeamId): void {
     this.room?.switchTeam(this.playerId, team);
+  }
+
+  pickUpgrade(upgradeId: UpgradeId): void {
+    this.room?.pickUpgrade(this.playerId, upgradeId);
   }
 
   sendInput(input: InputFrame): void {

@@ -444,6 +444,17 @@ export class RetroAudio {
     this.noiseBurst(0.11, 2200, vol * 0.95, t, 'bandpass');
   }
 
+  playUpgradePick(): void {
+    if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const start = t + i * 0.055;
+      this.tone('triangle', freq, freq * 1.01, i === notes.length - 1 ? 0.22 : 0.09, 0.16, start);
+      this.tone('sine', freq * 0.5, freq * 0.5, 0.1, 0.08, start);
+    });
+  }
+
   private tone(
     type: OscillatorType,
     freqStart: number,

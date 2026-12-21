@@ -6,9 +6,10 @@ import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   DASH_COOLDOWN,
-  MAX_GRENADES,
+  SURVIVAL_UPGRADES,
   TICK_DT,
   TICK_RATE,
+  UPGRADE_PICK_TIMEOUT,
 } from '../shared/types.ts';
 import type {
   GameMode,
@@ -17,6 +18,7 @@ import type {
   PlayerState,
   RoomConfig,
   RoomSummary,
+  UpgradeId,
   WorldSnapshot,
 } from '../shared/types.ts';
 import { WEAPONS } from '../shared/weapons.ts';
@@ -111,6 +113,7 @@ class NeonArenaApp {
   private pauseOverlayEl!: HTMLElement;
   private lobbyOverlayEl!: HTMLElement;
   private endOverlayEl!: HTMLElement;
+  private upgradeOverlayEl!: HTMLElement;
   private scoreboardEl!: HTMLElement;
   private touchControlsEl!: HTMLElement;
   private respawnBannerEl!: HTMLElement;
@@ -442,6 +445,12 @@ class NeonArenaApp {
             </div>
           </div>
 
+          <!-- SURVIVAL UPGRADE OVERLAY -->
+          <div id="upgrade-overlay" class="hidden z-30 absolute inset-0 bg-[#060a12]/82 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="upgrade-title">
+            <div id="upgrade-card" class="w-full max-w-2xl arcade-panel rounded-lg p-5 sm:p-6 space-y-4">
+            </div>
+          </div>
+
           <!-- MATCH END OVERLAY -->
           <div id="end-overlay" class="hidden z-30 absolute inset-0 bg-[#060a12]/85 backdrop-blur-xs flex items-center justify-center p-4">
             <div id="end-card" class="w-full max-w-xl arcade-panel rounded-lg p-5 sm:p-6 space-y-4">
@@ -492,10 +501,29 @@ class NeonArenaApp {
     this.pauseOverlayEl = document.getElementById('pause-overlay')!;
     this.lobbyOverlayEl = document.getElementById('lobby-overlay')!;
     this.endOverlayEl = document.getElementById('end-overlay')!;
+    this.upgradeOverlayEl = document.getElementById('upgrade-overlay')!;
     this.scoreboardEl = document.getElementById('scoreboard-overlay')!;
     this.touchControlsEl = document.getElementById('touch-controls')!;
     this.respawnBannerEl = document.getElementById('respawn-banner')!;
     this.recordsGridEl = document.getElementById('records-grid')!;
+
+    window.addEventListener('keydown', (e) => {
+      if (
+        this.screen !== 'room' ||
+        this.isPaused ||
+        !this.latestSnapshot?.upgradeChoiceActive
+      ) {
+        return;
+      }
+      const offers = this.latestSnapshot.upgradeOffers[this.localPlayerId];
+      if (!offers || offers.length === 0) return;
+      const idx = e.code === 'Digit1' ? 0 : e.code === 'Digit2' ? 1 : e.code === 'Digit3' ? 2 : -1;
+      if (idx >= 0 && offers[idx]) {
+        e.preventDefault();
+        this.audio.unlock();
+        this.activeTransport?.pickUpgrade(offers[idx]);
+      }
+    });
 
     this.renderer = new ArenaRenderer(this.canvas);
     this.input = new InputController(
@@ -1092,6 +1120,8 @@ class NeonArenaApp {
             this.audio.playDash(Math.max(0.04, 0.14 * (1 - d / 340)));
           }
         }
+      } else if (ev.type === 'upgrade_picked' && ev.playerId === this.localPlayerId) {
+        this.audio.playUpgradePick();
       }
     }
   }
@@ -1129,13 +1159,20 @@ class NeonArenaApp {
       this.input.updateAimFromCamera(screenX, screenY);
     }
 
-    const frame = this.isPaused
+    const upgradeBlocking = Boolean(this.latestSnapshot.upgradeChoiceActive);
+    const frame = this.isPaused || upgradeBlocking
       ? this.input.sampleIdleFrame(this.clientTick)
       : this.input.sampleFrame(this.clientTick);
     this.activeTransport?.sendInput(frame);
 
     // Client-side prediction for local player
-    if (!this.isOfflineMode && !this.isPaused && this.predictedLocal && this.predictedLocal.alive) {
+    if (
+      !this.isOfflineMode &&
+      !this.isPaused &&
+      !upgradeBlocking &&
+      this.predictedLocal &&
+      this.predictedLocal.alive
+    ) {
       const map = MAPS[this.latestSnapshot.mapId];
       const grid = this.getMapGrid(this.latestSnapshot.mapId);
       this.predictedLocal.aimAngle = frame.aimAngle;
@@ -1207,6 +1244,7 @@ class NeonArenaApp {
     const showCrosshair =
       snap.phase === 'playing' &&
       !this.isPaused &&
+      !snap.upgradeChoiceActive &&
       !this.input.scoreboardHeld &&
       !this.touchScoreboardToggle &&
       !this.input.isTouchDevice;
@@ -1231,8 +1269,9 @@ class NeonArenaApp {
       const dashBtn = document.getElementById('tbtn-dash');
       const localP = players.find((p) => p.id === this.localPlayerId);
       if (dashBtn && localP) {
+        const maxDashCd = DASH_COOLDOWN * (localP.upgrades?.dashCooldownMult ?? 1);
         const cd = localP.dashCooldown;
-        const pct = cd <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((1 - cd / DASH_COOLDOWN) * 100)));
+        const pct = cd <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((1 - cd / maxDashCd) * 100)));
         dashBtn.textContent = cd <= 0 ? 'DASH' : `${cd.toFixed(1)}s`;
         dashBtn.classList.toggle('border-cyan-400', cd <= 0);
         dashBtn.classList.toggle('text-cyan-200', cd <= 0);
@@ -1381,11 +1420,14 @@ class NeonArenaApp {
         ? '<span class="text-[9px] px-1 rounded bg-rose-500/20 text-rose-300 font-bold">DEPLETED</span>'
         : '';
 
-      const fragPips = Array.from({ length: MAX_GRENADES }, (_, i) =>
+      const maxFrags = local.upgrades?.maxGrenades ?? 2;
+      const fragPips = Array.from({ length: maxFrags }, (_, i) =>
         i < local.grenades
           ? '<span class="inline-block w-2 h-2.5 rounded-[2px] bg-amber-400 border border-amber-200/80"></span>'
           : '<span class="inline-block w-2 h-2.5 rounded-[2px] bg-slate-800 border border-slate-700"></span>'
       ).join('');
+      const maxDashCd = DASH_COOLDOWN * (local.upgrades?.dashCooldownMult ?? 1);
+      const upgCount = local.upgrades?.picks ?? 0;
 
       this.setCachedHtml(
         'vitals',
@@ -1412,6 +1454,7 @@ class NeonArenaApp {
             <div class="flex items-baseline gap-1.5">
               <span class="text-[10px] font-mono-tabular uppercase tracking-wider text-rose-400/80">HP</span>
               <span class="font-display text-base sm:text-lg font-bold leading-none ${lowHp ? 'text-rose-400 animate-pulse' : 'text-white'}">${hpVal}</span>
+              ${upgCount > 0 ? `<span class="text-[9px] px-1 rounded bg-emerald-400/20 text-emerald-300 font-bold">UPG ${upgCount}</span>` : ''}
             </div>
             ${
               local.speedBoostTimer > 0
@@ -1432,7 +1475,7 @@ class NeonArenaApp {
           </div>
           <div class="w-full h-1.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800">
             <div class="h-full ${local.dashCooldown <= 0 ? 'bg-cyan-400' : 'bg-amber-400/80'} transition-[width] duration-75" style="width:${
-              local.dashCooldown <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((1 - local.dashCooldown / DASH_COOLDOWN) * 100)))
+              local.dashCooldown <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((1 - local.dashCooldown / maxDashCd) * 100)))
             }%"></div>
           </div>
         </div>`
@@ -1446,8 +1489,9 @@ class NeonArenaApp {
       this.hudWeaponsEl.style.borderRightColor = activeCfg.color;
 
       const isReloading = local.reloadTimer > 0;
+      const totalReloadTime = activeCfg.reloadTime * (local.upgrades?.reloadMult ?? 1);
       const reloadPct = isReloading
-        ? Math.max(0, Math.min(100, Math.round((1 - local.reloadTimer / activeCfg.reloadTime) * 100)))
+        ? Math.max(0, Math.min(100, Math.round((1 - local.reloadTimer / totalReloadTime) * 100)))
         : 0;
       const magPct = Math.round((active.mag / Math.max(1, activeCfg.magSize)) * 100);
       const lowMag = active.mag > 0 && active.mag <= Math.ceil(activeCfg.magSize * 0.25);
@@ -1608,6 +1652,71 @@ class NeonArenaApp {
     } else {
       this.pauseOverlayEl.classList.add('hidden');
       this.lastHudKeys['pause'] = '';
+    }
+
+    // Survival upgrade selection overlay (between waves)
+    if (snap.phase === 'playing' && snap.mode === 'survival' && snap.upgradeChoiceActive && !this.isPaused) {
+      this.upgradeOverlayEl.classList.remove('hidden');
+      const card = document.getElementById('upgrade-card')!;
+      const offers = snap.upgradeOffers?.[this.localPlayerId] ?? [];
+      const timerPct = Math.max(0, Math.min(100, Math.round((snap.upgradeTimer / UPGRADE_PICK_TIMEOUT) * 100)));
+      const waitingCount = Object.keys(snap.upgradeOffers ?? {}).length;
+
+      const upgradeHtml =
+        offers.length > 0
+          ? `
+        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/90 pb-3">
+          <div>
+            <div class="text-[11px] font-mono-tabular text-emerald-300 uppercase tracking-wider">Wave ${snap.wave} Cleared</div>
+            <h2 id="upgrade-title" class="font-display text-xl sm:text-2xl font-bold text-white tracking-wide mt-0.5">CHOOSE AN UPGRADE</h2>
+            <div class="text-xs text-slate-400 mt-0.5">Pick 1 of 3 tactical boosts · Keys 1 / 2 / 3 or tap</div>
+          </div>
+          <div class="text-right shrink-0">
+            <div class="text-[10px] font-mono-tabular text-slate-400 uppercase">Time Limit</div>
+            <div class="font-display text-2xl font-bold font-mono-tabular ${snap.upgradeTimer <= 5 ? 'text-rose-400' : 'text-cyan-300'}">${snap.upgradeTimer}s</div>
+          </div>
+        </div>
+        <div class="w-full h-1.5 bg-slate-900 rounded-sm overflow-hidden border border-slate-800">
+          <div class="h-full ${snap.upgradeTimer <= 5 ? 'bg-rose-400' : 'bg-cyan-400'} transition-[width] duration-200" style="width:${timerPct}%"></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          ${offers
+            .map((uid, idx) => {
+              const def = SURVIVAL_UPGRADES.find((u) => u.id === uid);
+              if (!def) return '';
+              return `
+            <button data-upgrade-id="${def.id}" type="button"
+              class="upgrade-option-btn arcade-subpanel text-left rounded-md p-4 border-2 border-slate-700 hover:border-cyan-300 hover:bg-cyan-500/10 transition-colors cursor-pointer flex flex-col justify-between gap-3 min-h-[118px]"
+              style="border-top-color:${def.accent}">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-display font-bold text-base text-white tracking-wide">${this.escapeHtml(def.title)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono-tabular text-slate-300 border border-slate-700">${idx + 1}</span>
+              </div>
+              <div class="text-xs font-mono-tabular font-semibold" style="color:${def.accent}">${this.escapeHtml(def.effect)}</div>
+            </button>`;
+            })
+            .join('')}
+        </div>`
+          : `
+        <div class="text-center space-y-2 py-3">
+          <div class="text-[11px] font-mono-tabular text-emerald-300 uppercase tracking-wider">Upgrade Equipped</div>
+          <h2 id="upgrade-title" class="font-display text-xl font-bold text-white tracking-wide">WAITING FOR SQUADMATES (${waitingCount})</h2>
+          <div class="text-xs text-slate-400 font-mono-tabular">Next wave starts automatically in ${snap.upgradeTimer}s</div>
+        </div>`;
+
+      if (this.setCachedHtml('upgrade', card, upgradeHtml)) {
+        card.querySelectorAll('.upgrade-option-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = (btn as HTMLElement).dataset.upgradeId as UpgradeId;
+            if (!id) return;
+            this.audio.unlock();
+            this.activeTransport?.pickUpgrade(id);
+          });
+        });
+      }
+    } else {
+      this.upgradeOverlayEl.classList.add('hidden');
+      this.lastHudKeys['upgrade'] = '';
     }
 
     // Lobby overlay (only re-bind when content changes!)

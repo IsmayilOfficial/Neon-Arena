@@ -847,6 +847,21 @@ export class ArenaRenderer {
         } else if (ev.tier >= 3) {
           this.showBanner(`${ev.playerName} IS ON A RAMPAGE!`, 2.2);
         }
+      } else if (ev.type === 'upgrade_picked' && ev.playerId === localPlayerId) {
+        const upgPlayer = players?.find((pl) => pl.id === ev.playerId);
+        if (upgPlayer) {
+          this.floatingTexts.push({
+            x: upgPlayer.x,
+            y: upgPlayer.y - 16,
+            vx: 0,
+            vy: -24,
+            text: `+${ev.title.toUpperCase()}`,
+            color: '#34d399',
+            life: 1.35,
+            maxLife: 1.35,
+            important: true,
+          });
+        }
       }
     }
 
@@ -2907,7 +2922,8 @@ export class ArenaRenderer {
     if (isLocal) {
       if (p.reloadTimer > 0) {
         const cfg = WEAPONS[p.weapons[p.activeSlot].id];
-        const frac = 1 - p.reloadTimer / cfg.reloadTime;
+        const totalReload = cfg.reloadTime * (p.upgrades?.reloadMult ?? 1);
+        const frac = Math.max(0, Math.min(1, 1 - p.reloadTimer / totalReload));
         ctx.fillStyle = 'rgba(9, 13, 20, 0.9)';
         ctx.fillRect(px - 11, py - radius - 10, 22, 4);
         ctx.fillStyle = '#fbbf24';

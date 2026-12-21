@@ -5,6 +5,7 @@ import type {
   RoomSummary,
   ServerMessage,
   TeamId,
+  UpgradeId,
   WorldSnapshot,
 } from '../shared/types.ts';
 
@@ -27,6 +28,7 @@ export interface GameTransport {
   startMatch(): void;
   restartMatch(): void;
   switchTeam(team: TeamId): void;
+  pickUpgrade(upgradeId: UpgradeId): void;
   sendInput(input: InputFrame): void;
 }
 
@@ -172,6 +174,10 @@ export class WsNetworkClient implements GameTransport {
 
   switchTeam(team: TeamId): void {
     this.send({ type: 'switch_team', team });
+  }
+
+  pickUpgrade(upgradeId: UpgradeId): void {
+    this.send({ type: 'pick_upgrade', upgradeId });
   }
 
   sendInput(input: InputFrame): void {
