@@ -1493,7 +1493,12 @@ class NeonArenaApp {
         }
       } else if (ev.type === 'hit') {
         if (ev.attackerId === this.localPlayerId || ev.targetId === this.localPlayerId) {
-          this.audio.playHit(ev.shieldHit, Boolean(ev.shieldBreak), Boolean(ev.killed));
+          this.audio.playHit(
+            ev.shieldHit,
+            Boolean(ev.shieldBreak),
+            Boolean(ev.killed),
+            Boolean(ev.crit)
+          );
         }
       } else if (ev.type === 'death') {
         const victim = snapshot.players.find((p) => p.id === ev.victimId);

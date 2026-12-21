@@ -348,23 +348,34 @@ export class RetroAudio {
     }
   }
 
-  playHit(shieldHit: boolean, shieldBreak: boolean, killed = false): void {
+  playHit(shieldHit: boolean, shieldBreak: boolean, killed = false, crit = false): void {
     if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
+
+    // Crisp transient hit-marker tick on every hit
+    this.tone('triangle', crit ? 2600 : 1850, crit ? 1400 : 920, 0.024, crit ? 0.14 : 0.09, t);
+    this.noiseBurst(0.022, crit ? 4600 : 3200, crit ? 0.11 : 0.065, t, 'highpass');
+
+    if (crit) {
+      // Unmistakable bright golden critical chime
+      this.tone('sine', 1568, 2093, 0.085, 0.18, t);
+      this.tone('triangle', 2349, 2637, 0.11, 0.11, t + 0.032);
+    }
+
     if (killed) {
       this.tone('triangle', 680, 960, 0.06, 0.16, t);
-      this.tone('sine', 960, 1280, 0.09, 0.16, t + 0.045);
-      this.noiseBurst(0.055, 2500, 0.14, t, 'bandpass');
+      this.tone('sine', 960, 1320, 0.11, 0.17, t + 0.045);
+      this.noiseBurst(0.055, 2600, 0.14, t, 'bandpass');
     }
     if (shieldBreak) {
-      this.tone('sawtooth', 1120, 210, 0.19, 0.22, t);
-      this.noiseBurst(0.16, 3400, 0.22, t, 'highpass');
+      this.tone('sawtooth', 1180, 210, 0.19, 0.22, t);
+      this.noiseBurst(0.16, 3600, 0.22, t, 'highpass');
     } else if (shieldHit) {
-      this.tone('sine', 920, 520, 0.055, 0.13, t);
-      this.noiseBurst(0.03, 3800, 0.06, t, 'highpass');
-    } else if (!killed) {
-      this.tone('sine', 150, 58, 0.045, 0.16, t);
-      this.noiseBurst(0.04, 1700, 0.11, t, 'bandpass');
+      this.tone('sine', 980, 560, 0.055, 0.13, t);
+      this.noiseBurst(0.03, 3900, 0.065, t, 'highpass');
+    } else if (!killed && !crit) {
+      this.tone('sine', 165, 62, 0.045, 0.15, t);
+      this.noiseBurst(0.04, 1700, 0.1, t, 'bandpass');
     }
   }
 

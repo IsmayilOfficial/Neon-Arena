@@ -1,6 +1,12 @@
 # NEON ARENA
 
-A 2D retro pixel-art online arena shooter inspired by Halo's shield-and-loadout combat and Soldat / Mini Militia / Surviv.io. Built with an HTML5 Canvas (`480x300` pixelated) client, procedural Web Audio API sound effects, shared deterministic physics, and a 30 TPS server-authoritative Node.js + WebSocket backend (plus a full Offline Bot Arena mode).
+**Drop in. Lock on. Outplay everyone.**
+
+**[PLAY LIVE NOW → neon-arena-2.ai.studio](https://neon-arena-2.ai.studio/)**
+
+No downloads. No sign-ups. Jump straight into fast-paced retro pixel-art arena combat right in your browser — battle smart bots solo, draft upgrades against escalating Survival bosses, or share a 5-character room code for live 2–12 player online matches on desktop or mobile.
+
+Inspired by Halo's regenerating shield-and-loadout combat and classic arcade shooters like Soldat and Mini Militia, NEON ARENA pairs crisp HTML5 Canvas visuals (`480x300` pixelated) and procedural Web Audio synth tracks with a responsive 30 TPS server-authoritative Node.js + WebSocket engine.
 
 ---
 
@@ -30,11 +36,14 @@ A 2D retro pixel-art online arena shooter inspired by Halo's shield-and-loadout 
 
 ## Features
 
-- **Halo-Style Combat**: Regenerating shields (recharges after 3s out of combat) + non-regenerating health, melee strikes, frag grenades, and a two-weapon loadout choice.
-- **5 Distinct Weapons**: Pulse Rifle, Tactical Sidearm, Scattergun, Plasma Launcher (splash damage), and Rail Sniper — each with custom recoil, muzzle flashes, trails, and procedural Web Audio SFX.
-- **4 Game Modes**: Free-for-All, Team Deathmatch, Capture the Flag, and Survival Waves (chaser, shooter, tank enemies, and a multi-phase Boss every 5th wave).
-- **3 Handcrafted Maps**: *Gridline Relay*, *Foundry Sector 9*, and *Cryo Outpost* with explosive barrels, moving hazard platforms, and weapon/powerup pads.
-- **Authoritative Multiplayer + Offline Bots**: 30 TPS WebSocket server with client-side prediction, reconciliation, interpolation, room codes, and bot backfill — plus instant Offline Bot play.
+- **Play Instantly Anywhere**: Zero installs — launch **[neon-arena-2.ai.studio](https://neon-arena-2.ai.studio/)** on desktop (keyboard + mouse) or mobile (twin-stick touch controls) and be in a firefight in seconds.
+- **Tactical Halo-Style Combat**: Regenerating energy shields, non-regenerating health, high-impact melee strikes, bouncing frag grenades, wall-safe **Dash** bursts, and two-weapon loadout swaps.
+- **5 Distinct Weapons & Crisp Critical Hits**: Pulse Rifle, Tactical Sidearm, Scattergun, Plasma Launcher (splash damage), and Rail Sniper — complete with authoritative critical hits, golden hit-marker audio cues, pop-scaled floating damage numbers, and edge screen flashes on crits, shield breaks, and eliminations.
+- **Contested Power-Ups & Killstreaks**: Fight over **Double Damage (`2X`)**, **Overshield**, and **Speed Boost** pads across every arena, and chain multi-kills for **Double Kill**, **Triple Kill**, and **Rampage** announcements while tracking your personal records locally.
+- **4 Game Modes + Rotating Mini-Bosses**: Free-for-All, Team Deathmatch, Capture the Flag, and **Survival Waves** featuring post-wave **3-option upgrade drafting** and 3 rotating mini-bosses every 5 waves — *Overlord Juggernaut*, *Tempest Valkyrie*, and *Vulcan Pyro* — each with unique telegraphed attacks and a Phase 2 enrage below 50% HP.
+- **3 Handcrafted Arenas**: *Gridline Relay*, *Foundry Sector 9*, and *Cryo Outpost* packed with explosive barrels, moving hazard platforms, weapon pads, and contested mid/top power-up spawns.
+- **Deep Customization Settings**: Tune **SFX and Synth Music volumes** independently (0–100%), adjust **screen shake** (0–150% or instant Off), customize **4 crosshair styles** (Crosshair, Dot, Ring, T-Shape) with any color and a live preview, and remap action keys — all saved automatically.
+- **Authoritative Multiplayer + Offline Bots**: 30 TPS WebSocket server with client-side prediction, reconciliation, interpolation, shareable room codes, and bot backfill — plus instant Offline Bot play.
 
 ---
 
@@ -44,13 +53,16 @@ A 2D retro pixel-art online arena shooter inspired by Halo's shield-and-loadout 
 | --- | --- | --- |
 | Move | `WASD` or Arrow Keys | Left Virtual Stick |
 | Aim & Fire | Mouse + Left Click | Right Virtual Stick (drag past 38% to fire) |
+| Dash | `Shift` | `DASH` button |
 | Swap Weapon | `Q` / `1` / `2` / Mouse Wheel | `SWAP` button |
 | Swap Ground Weapon | `E` (when standing on weapon pad) | `PICK` button |
 | Reload | `R` | `REL` button |
 | Throw Frag Grenade | `G` | `FRAG` button |
 | Melee Strike | `F` / `V` / Right Click | `MEL` button |
 | Scoreboard | Hold `Tab` | Tap `Scores` button |
-| Pause Menu | `Esc` | Tap `Pause` button |
+| Pause & Settings | `Esc` | Tap `Pause` button |
+
+*Tip: Dash, Reload, Grenade, Melee, Swap Weapon, and Interact can all be remapped inside the **Settings** menu (accessible from the main menu or Pause screen).*
 
 ---
 
@@ -72,13 +84,14 @@ A 2D retro pixel-art online arena shooter inspired by Halo's shield-and-loadout 
 ├── server/
 │   ├── index.ts               # WebSocket upgrade server attachment (/ws)
 │   ├── roomManager.ts         # Room codes, 2-12 player lobbies, bot backfill, reconnects, rate limits
-│   ├── gameRoom.ts            # 30 TPS authoritative match & Survival wave simulation
-│   └── botAI.ts               # Tactical bot AI and 3-phase Survival Boss behavior
+│   ├── gameRoom.ts            # 30 TPS authoritative match, upgrades, crits & Survival wave simulation
+│   └── botAI.ts               # Tactical bot AI and 3 rotating Phase 2 Survival mini-bosses
 └── client/
-    ├── main.ts                # UI state machine, menus, HUD, scoreboard, prediction & interpolation
-    ├── renderer.ts            # 480x300 pixelated Canvas renderer, sprites, minimap, particles, crosshair
-    ├── input.ts               # Keyboard/mouse + twin-stick mobile touch controls
-    ├── audio.ts               # Procedural Web Audio API retro SFX synthesizer
+    ├── main.ts                # UI state machine, menus, HUD, scoreboard, records, prediction & interpolation
+    ├── renderer.ts            # 480x300 pixelated Canvas renderer, sprites, minimap, damage numbers, flash & crosshairs
+    ├── input.ts               # Remappable keyboard/mouse + twin-stick mobile touch controls
+    ├── settings.ts            # Persistent audio, screen shake, crosshair style/color & keybinding settings
+    ├── audio.ts               # Procedural Web Audio API SFX, hit-marker cues & synth music soundtrack
     ├── network.ts             # Isolated WebSocket transport with auto-reconnect & ping
     ├── localHost.ts           # Offline bot arena host reusing shared GameRoom
     └── index.css              # Tailwind CSS v4 & neon arcade styles

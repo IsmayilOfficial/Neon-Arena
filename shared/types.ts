@@ -7,6 +7,7 @@ export const BASE_MOVE_SPEED = 148;
 export const SPEED_BOOST_MULT = 1.35;
 export const DOUBLE_DAMAGE_DURATION = 10.0;
 export const DOUBLE_DAMAGE_MULT = 2.0;
+export const CRIT_MULTIPLIER = 1.65;
 export const MAX_SHIELD = 100;
 export const MAX_OVERSHIELD = 175;
 export const MAX_HP = 100;
@@ -220,6 +221,7 @@ export interface ProjectileState {
   distanceLeft: number;
   radius: number;
   color: string;
+  isCrit?: boolean;
 }
 
 export interface GrenadeState {
@@ -266,7 +268,7 @@ export interface KillFeedEntry {
 
 export type GameEvent =
   | { type: 'shot'; x: number; y: number; angle: number; weaponId: WeaponId; ownerId: string }
-  | { type: 'hit'; x: number; y: number; damage: number; shieldHit: boolean; targetId: string; attackerId: string; shieldBreak?: boolean; killed?: boolean }
+  | { type: 'hit'; x: number; y: number; damage: number; shieldHit: boolean; targetId: string; attackerId: string; shieldBreak?: boolean; killed?: boolean; crit?: boolean }
   | { type: 'explosion'; x: number; y: number; radius: number; color: string }
   | { type: 'melee'; x: number; y: number; angle: number; ownerId: string; hit: boolean }
   | { type: 'dash'; x: number; y: number; angle: number; playerId: string }

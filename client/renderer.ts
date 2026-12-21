@@ -87,6 +87,7 @@ interface FloatingText {
   life: number;
   maxLife: number;
   important: boolean;
+  crit?: boolean;
 }
 
 interface MuzzleFlash {
@@ -136,7 +137,7 @@ interface DeathBurst {
   isBoss: boolean;
 }
 
-type HitMarkerKind = 'normal' | 'shield' | 'break' | 'kill';
+type HitMarkerKind = 'normal' | 'shield' | 'crit' | 'break' | 'kill';
 
 interface DeathCamState {
   corpseX: number;
@@ -202,6 +203,8 @@ export class ArenaRenderer {
   hitMarkerMaxTimer = 0.16;
   hitMarkerKind: HitMarkerKind = 'normal';
   damageVignette = 0;
+  private critFlash = 0;
+  private critFlashColor = '#fde047';
   bannerText: string | null = null;
   bannerTimer = 0;
   private streakBanner: { label: string; tier: number; life: number; maxLife: number } | null = null;
@@ -482,6 +485,7 @@ export class ArenaRenderer {
         shieldHit: boolean;
         shieldBreak: boolean;
         killed: boolean;
+        crit: boolean;
         isLocalAttacker: boolean;
       }
     >();
@@ -644,25 +648,41 @@ export class ArenaRenderer {
         }
 
         if (isEnemyHitByLocal) {
+          const isCrit = Boolean(ev.crit);
           const nextKind: HitMarkerKind = ev.killed
             ? 'kill'
             : ev.shieldBreak
             ? 'break'
+            : isCrit
+            ? 'crit'
             : ev.shieldHit
             ? 'shield'
             : 'normal';
           const priority: Record<HitMarkerKind, number> = {
             normal: 1,
             shield: 2,
-            break: 3,
-            kill: 4,
+            crit: 3,
+            break: 4,
+            kill: 5,
           };
           if (this.hitMarkerTimer <= 0 || priority[nextKind] >= priority[this.hitMarkerKind]) {
             this.hitMarkerKind = nextKind;
           }
-          const dur = nextKind === 'kill' ? 0.24 : nextKind === 'break' ? 0.2 : 0.16;
+          const dur = nextKind === 'kill' ? 0.26 : nextKind === 'break' || nextKind === 'crit' ? 0.22 : 0.16;
           this.hitMarkerTimer = dur;
           this.hitMarkerMaxTimer = dur;
+
+          if (isCrit) {
+            this.critFlash = Math.max(this.critFlash, 0.85);
+            this.critFlashColor = '#fde047';
+            this.addShake(0.16);
+          } else if (ev.killed) {
+            this.critFlash = Math.max(this.critFlash, 0.48);
+            this.critFlashColor = '#fb7185';
+          } else if (ev.shieldBreak) {
+            this.critFlash = Math.max(this.critFlash, 0.42);
+            this.critFlashColor = '#22d3ee';
+          }
         }
 
         if (ev.targetId === localPlayerId) {
@@ -694,6 +714,10 @@ export class ArenaRenderer {
           true
         );
 
+        if (ev.crit) {
+          this.spawnParticles(ev.x, ev.y, Math.random() * Math.PI * 2, 10, 145, '#fde047', 2.0, 0.34, true);
+        }
+
         const key = `${ev.attackerId}->${ev.targetId}`;
         const existing = aggregatedHits.get(key);
         if (existing) {
@@ -701,6 +725,7 @@ export class ArenaRenderer {
           existing.shieldHit = existing.shieldHit || ev.shieldHit;
           existing.shieldBreak = existing.shieldBreak || Boolean(ev.shieldBreak);
           existing.killed = existing.killed || Boolean(ev.killed);
+          existing.crit = existing.crit || Boolean(ev.crit);
           existing.x = (existing.x + ev.x) * 0.5;
           existing.y = Math.min(existing.y, ev.y);
         } else {
@@ -711,6 +736,7 @@ export class ArenaRenderer {
             shieldHit: ev.shieldHit,
             shieldBreak: Boolean(ev.shieldBreak),
             killed: Boolean(ev.killed),
+            crit: Boolean(ev.crit),
             isLocalAttacker: isEnemyHitByLocal,
           });
         }
@@ -909,30 +935,37 @@ export class ArenaRenderer {
 
     for (const hit of aggregatedHits.values()) {
       const label = hit.killed
-        ? `-${hit.damage} KILL!`
+        ? hit.crit
+          ? `CRIT -${hit.damage} KILL!`
+          : `-${hit.damage} KILL!`
         : hit.shieldBreak
         ? `-${hit.damage} BREAK!`
+        : hit.crit
+        ? `CRIT -${hit.damage}!`
         : `-${hit.damage}`;
-      const color = hit.killed
+      const color = hit.crit
+        ? '#fde047'
+        : hit.killed
         ? '#fb7185'
         : hit.shieldBreak
         ? '#22d3ee'
         : hit.shieldHit
         ? '#7dd3fc'
-        : '#fbbf24';
-      const life = hit.killed || hit.shieldBreak ? 0.85 : 0.68;
+        : '#f8fafc';
+      const life = hit.crit || hit.killed || hit.shieldBreak ? 0.92 : 0.7;
 
       if (this.floatingTexts.length > 64) this.floatingTexts.shift();
       this.floatingTexts.push({
         x: hit.x + (Math.random() - 0.5) * 10,
-        y: hit.y - 11,
+        y: hit.y - 12,
         vx: (Math.random() - 0.5) * 26,
-        vy: hit.isLocalAttacker ? -42 : -28,
+        vy: hit.crit ? -52 : hit.isLocalAttacker ? -42 : -28,
         text: label,
         color,
         life,
         maxLife: life,
-        important: hit.isLocalAttacker,
+        important: hit.isLocalAttacker || hit.crit,
+        crit: hit.crit,
       });
     }
   }
@@ -1033,6 +1066,7 @@ export class ArenaRenderer {
     this.crosshairRecoil = Math.max(0, this.crosshairRecoil - dt * 9.5);
     this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     this.damageVignette = Math.max(0, this.damageVignette - dt * 1.8);
+    this.critFlash = Math.max(0, this.critFlash - dt * 4.8);
     if (this.deathCam) {
       this.deathCam.elapsed = Math.min(this.deathCam.duration, this.deathCam.elapsed + dt);
     }
@@ -1713,6 +1747,29 @@ export class ArenaRenderer {
       ctx.strokeStyle = `rgba(244, 63, 94, ${(this.damageVignette * 0.55).toFixed(2)})`;
       ctx.lineWidth = 10;
       ctx.strokeRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    }
+
+    // Screen-space critical / break / kill flash
+    if (this.critFlash > 0.01) {
+      ctx.save();
+      const grad = ctx.createRadialGradient(
+        CANVAS_WIDTH / 2,
+        CANVAS_HEIGHT / 2,
+        CANVAS_HEIGHT * 0.2,
+        CANVAS_WIDTH / 2,
+        CANVAS_HEIGHT / 2,
+        CANVAS_WIDTH * 0.62
+      );
+      grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      grad.addColorStop(1, this.critFlashColor);
+      ctx.globalAlpha = this.critFlash * 0.28;
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.globalAlpha = this.critFlash * 0.5;
+      ctx.strokeStyle = this.critFlashColor;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.restore();
     }
 
     // Minimap in top-left of canvas
@@ -3559,18 +3616,30 @@ export class ArenaRenderer {
 
     ctx.textAlign = 'center';
     for (const ft of this.floatingTexts) {
+      const progress = 1 - ft.life / Math.max(0.01, ft.maxLife);
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
-      ctx.globalAlpha = ft.important ? alpha : alpha * 0.65;
-      ctx.font = ft.important ? 'bold 9px monospace' : 'bold 7px monospace';
-      const tx = ft.x;
-      const ty = ft.y;
+      const popScale =
+        progress < 0.16
+          ? 1 + (ft.crit ? 0.5 : 0.22) * (1 - progress / 0.16)
+          : 1;
+      ctx.save();
+      ctx.translate(ft.x, ft.y);
+      ctx.scale(popScale, popScale);
+      ctx.globalAlpha = ft.important ? alpha : alpha * 0.68;
+      ctx.font = ft.crit
+        ? 'bold 11px monospace'
+        : ft.important
+        ? 'bold 9.5px monospace'
+        : 'bold 7.5px monospace';
       ctx.fillStyle = '#06090f';
-      ctx.fillText(ft.text, tx - 0.8, ty);
-      ctx.fillText(ft.text, tx + 0.8, ty);
-      ctx.fillText(ft.text, tx, ty - 0.8);
-      ctx.fillText(ft.text, tx, ty + 0.8);
+      const o = ft.crit ? 1.1 : 0.85;
+      ctx.fillText(ft.text, -o, 0);
+      ctx.fillText(ft.text, o, 0);
+      ctx.fillText(ft.text, 0, -o);
+      ctx.fillText(ft.text, 0, o);
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, tx, ty);
+      ctx.fillText(ft.text, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -3701,11 +3770,18 @@ export class ArenaRenderer {
     const progress = this.hitMarkerTimer / Math.max(0.01, this.hitMarkerMaxTimer);
     const pop = progress * 2.5;
     const inner = 2 + pop;
-    const outer = (this.hitMarkerKind === 'kill' ? 7 : 5) + pop;
+    const outer =
+      (this.hitMarkerKind === 'kill'
+        ? 7.5
+        : this.hitMarkerKind === 'crit'
+        ? 7
+        : 5) + pop;
 
     const color =
       this.hitMarkerKind === 'kill'
         ? '#f43f5e'
+        : this.hitMarkerKind === 'crit'
+        ? '#fde047'
         : this.hitMarkerKind === 'break'
         ? '#22d3ee'
         : this.hitMarkerKind === 'shield'
@@ -3714,7 +3790,7 @@ export class ArenaRenderer {
 
     ctx.save();
     ctx.globalAlpha = Math.min(1, progress * 1.5);
-    ctx.lineWidth = this.hitMarkerKind === 'kill' ? 1.5 : 1;
+    ctx.lineWidth = this.hitMarkerKind === 'kill' || this.hitMarkerKind === 'crit' ? 1.6 : 1.05;
 
     ctx.strokeStyle = '#06090f';
     ctx.beginPath();
@@ -3739,6 +3815,22 @@ export class ArenaRenderer {
     ctx.moveTo(x + outer, y + outer);
     ctx.lineTo(x + inner, y + inner);
     ctx.stroke();
+
+    if (this.hitMarkerKind === 'crit') {
+      const o2 = outer + 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x - o2, y - o2);
+      ctx.lineTo(x - o2 + 2.2, y - o2 + 2.2);
+      ctx.moveTo(x + o2, y - o2);
+      ctx.lineTo(x + o2 - 2.2, y - o2 + 2.2);
+      ctx.moveTo(x - o2, y + o2);
+      ctx.lineTo(x - o2 + 2.2, y + o2 - 2.2);
+      ctx.moveTo(x + o2, y + o2);
+      ctx.lineTo(x + o2 - 2.2, y + o2 - 2.2);
+      ctx.stroke();
+    }
 
     if (this.hitMarkerKind === 'break') {
       ctx.strokeStyle = '#ffffff';

@@ -13,6 +13,7 @@ import {
 import { segmentIntersectsAABB, SpatialGrid } from '../shared/spatial.ts';
 import {
   createDefaultUpgrades,
+  CRIT_MULTIPLIER,
   DEATH_CAM_TIME,
   DOUBLE_DAMAGE_DURATION,
   DOUBLE_DAMAGE_MULT,
@@ -1046,10 +1047,20 @@ export class GameRoom {
     const safeX = wallCheck.hit ? p.x + Math.cos(p.aimAngle) * 4 : spawnX;
     const safeY = wallCheck.hit ? p.y + Math.sin(p.aimAngle) * 4 : spawnY;
     const ddMult = p.doubleDamageTimer > 0 ? DOUBLE_DAMAGE_MULT : 1.0;
-    const scaledDamage = Math.round(cfg.damage * p.upgrades.damageMult * ddMult);
-    const projColor = p.doubleDamageTimer > 0 ? '#f472b6' : cfg.color;
+    const baseScaledDamage = Math.round(cfg.damage * p.upgrades.damageMult * ddMult);
+    const baseCritChance = p.botRole
+      ? 0
+      : cfg.id === 'sniper'
+      ? 0.24
+      : cfg.id === 'shotgun'
+      ? 0.1
+      : 0.14;
+    const critChance = baseCritChance + (baseCritChance > 0 && p.doubleDamageTimer > 0 ? 0.06 : 0);
 
     for (let i = 0; i < cfg.pellets; i++) {
+      const isCrit = critChance > 0 && Math.random() < critChance;
+      const projDamage = isCrit ? Math.round(baseScaledDamage * CRIT_MULTIPLIER) : baseScaledDamage;
+      const projColor = isCrit ? '#fde047' : p.doubleDamageTimer > 0 ? '#f472b6' : cfg.color;
       const offset = (Math.random() - 0.5) * 2 * totalSpread;
       const angle = p.aimAngle + offset;
       this.projectiles.push({
@@ -1063,13 +1074,14 @@ export class GameRoom {
         prevY: p.y,
         vx: Math.cos(angle) * cfg.projectileSpeed,
         vy: Math.sin(angle) * cfg.projectileSpeed,
-        damage: scaledDamage,
+        damage: projDamage,
         shieldMultiplier: cfg.shieldMultiplier,
         splashRadius: cfg.splashRadius,
         knockback: cfg.knockback,
         distanceLeft: cfg.range,
-        radius: cfg.projectileRadius,
+        radius: isCrit ? cfg.projectileRadius + 0.6 : cfg.projectileRadius,
         color: projColor,
+        isCrit,
       });
     }
 
@@ -1539,6 +1551,7 @@ export class GameRoom {
               shieldHit: dmgRes.shieldHit,
               shieldBreak: dmgRes.shieldBreak,
               killed: dmgRes.killed,
+              crit: Boolean(proj.isCrit),
               targetId: hitPlayer.id,
               attackerId: proj.ownerId,
             });
