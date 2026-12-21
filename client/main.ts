@@ -19,9 +19,10 @@ import type {
   RoomConfig,
   RoomSummary,
   UpgradeId,
+  WeaponId,
   WorldSnapshot,
 } from '../shared/types.ts';
-import { WEAPONS } from '../shared/weapons.ts';
+import { WEAPON_ORDER, WEAPONS } from '../shared/weapons.ts';
 import { RetroAudio } from './audio.ts';
 import { InputController } from './input.ts';
 import { LocalHostClient } from './localHost.ts';
@@ -61,7 +62,10 @@ const MODE_LABELS: Record<GameMode, { label: string; desc: string }> = {
   tdm: { label: 'Team Deathmatch', desc: 'Alpha vs Bravo · 25 kills' },
   ctf: { label: 'Capture the Flag', desc: '3 flag captures' },
   survival: { label: 'Survival Waves', desc: 'Bot waves + Boss every 5th wave' },
+  practice: { label: 'Practice Range', desc: 'All weapons · Instant reload · Live DPS' },
 };
+
+const MENU_MODES: GameMode[] = ['ffa', 'tdm', 'ctf', 'survival'];
 
 class NeonArenaApp {
   private root: HTMLElement;
@@ -139,6 +143,13 @@ class NeonArenaApp {
   private listeningAction: ActionKey | null = null;
   private settingsOpen = false;
   private rebindMessage = '';
+  private practiceHudEl!: HTMLElement;
+  private practiceRackEl!: HTMLElement;
+  private practiceHits: Array<{ time: number; damage: number; crit: boolean }> = [];
+  private practicePeakDps = 0;
+  private practiceTotalDamage = 0;
+  private practiceCrits = 0;
+  private practiceLastHit: { damage: number; crit: boolean } | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -160,6 +171,7 @@ class NeonArenaApp {
         this.touchScoreboardToggle = false;
         this.recordedMatchEnd = false;
         this.matchRecordBroken = { wave: false, kills: false, accuracy: false };
+        this.resetPracticeTelemetry();
         this.renderer.clearDeathCam();
         this.menuError = '';
         this.setScreen('room');
@@ -243,20 +255,18 @@ class NeonArenaApp {
                     <span class="text-[11px] font-mono-tabular text-slate-500">Select ruleset</span>
                   </div>
                   <div id="mode-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    ${(Object.keys(MODE_LABELS) as GameMode[])
-                      .map(
-                        (m) => `
+                    ${MENU_MODES.map(
+                      (m) => `
                       <button data-mode="${m}" class="mode-btn text-left p-3 rounded-md border transition-colors cursor-pointer min-h-[58px] ${
-                          m === 'ffa'
-                            ? 'bg-cyan-500/15 border-cyan-400 text-white'
-                            : 'bg-[#070b13] border-slate-800 text-slate-300 hover:border-slate-600'
-                        }">
+                        m === 'ffa'
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                          : 'bg-[#070b13] border-slate-800 text-slate-300 hover:border-slate-600'
+                      }">
                         <div class="font-display font-bold text-sm tracking-wide">${MODE_LABELS[m].label}</div>
                         <div class="text-xs text-slate-400 mt-0.5">${MODE_LABELS[m].desc}</div>
                       </button>
                     `
-                      )
-                      .join('')}
+                    ).join('')}
                   </div>
                 </div>
 
@@ -273,14 +283,17 @@ class NeonArenaApp {
                   </div>
                 </div>
 
-                <div class="flex flex-col sm:flex-row gap-3 pt-1">
+                <div class="flex flex-col sm:flex-row flex-wrap gap-3 pt-1">
                   <button id="btn-solo" class="arcade-btn-primary flex-1 min-h-[46px] px-5 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
                     Play Offline Bots
                   </button>
                   <button id="btn-create-online" class="arcade-btn-secondary flex-1 min-h-[46px] px-5 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
                     Create Online Room
                   </button>
-                  <button id="btn-about" class="arcade-btn-secondary min-h-[46px] px-5 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
+                  <button id="btn-practice-range" class="arcade-btn-secondary min-h-[46px] px-4 py-2.5 rounded-md border-teal-400/55 text-teal-200 hover:bg-teal-500/15 font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
+                    Practice Range
+                  </button>
+                  <button id="btn-about" class="arcade-btn-secondary min-h-[46px] px-4 py-2.5 rounded-md font-display font-bold text-sm tracking-wide cursor-pointer whitespace-nowrap">
                     ABOUT
                   </button>
                 </div>
@@ -445,6 +458,14 @@ class NeonArenaApp {
           <div id="boss-bar" class="hidden pointer-events-none z-10 absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 w-[268px] sm:w-[340px] px-3 py-2 rounded-md hud-panel border border-rose-500/60 transition-colors">
           </div>
 
+          <!-- PRACTICE RANGE LIVE DPS TELEMETRY -->
+          <div id="practice-hud" class="hidden pointer-events-auto z-10 absolute top-13 sm:top-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-md hud-panel border border-teal-400/55 font-mono-tabular">
+          </div>
+
+          <!-- PRACTICE RANGE INSTANT WEAPON RACK -->
+          <div id="practice-rack" class="hidden pointer-events-auto z-10 absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 px-1.5 py-1 rounded-md hud-panel border border-teal-400/45 font-mono-tabular">
+          </div>
+
           <!-- BOTTOM LEFT: SHIELD / HEALTH / GRENADES -->
           <div id="hud-vitals" class="pointer-events-none z-10 absolute bottom-2 left-2 w-48 sm:w-64 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md hud-panel border border-slate-700/80 border-l-2 border-l-cyan-400 space-y-1.5">
           </div>
@@ -531,6 +552,8 @@ class NeonArenaApp {
     this.respawnBannerEl = document.getElementById('respawn-banner')!;
     this.recordsGridEl = document.getElementById('records-grid')!;
     this.settingsOverlayEl = document.getElementById('settings-overlay')!;
+    this.practiceHudEl = document.getElementById('practice-hud')!;
+    this.practiceRackEl = document.getElementById('practice-rack')!;
 
     window.addEventListener('keydown', (e) => {
       if (this.settingsOpen) {
@@ -688,6 +711,20 @@ class NeonArenaApp {
       this.isOfflineMode = false;
       this.activeTransport = this.wsClient;
       this.wsClient.createRoom(this.playerName, buildConfig());
+    });
+
+    document.getElementById('btn-practice-range')!.addEventListener('click', () => {
+      this.audio.unlock();
+      this.isOfflineMode = true;
+      this.activeTransport = this.localClient;
+      this.localClient.createRoom(this.playerName, {
+        name: 'Practice Range',
+        mode: 'practice',
+        mapId: 'practice_range',
+        maxPlayers: 2,
+        targetBots: 0,
+        isPublic: false,
+      });
     });
 
     document.getElementById('btn-about')!.addEventListener('click', () => {
@@ -1253,12 +1290,23 @@ class NeonArenaApp {
     `;
   }
 
+  private resetPracticeTelemetry(): void {
+    this.practiceHits = [];
+    this.practicePeakDps = 0;
+    this.practiceTotalDamage = 0;
+    this.practiceCrits = 0;
+    this.practiceLastHit = null;
+    this.lastHudKeys['practice_hud'] = '';
+    this.lastHudKeys['practice_rack'] = '';
+  }
+
   private updateRecordsProgress(
     snap: WorldSnapshot,
     local: PlayerState | undefined,
     matchEnded: boolean,
     isLeaving = false
   ): void {
+    if (snap.mode === 'practice') return;
     if (snap.phase === 'lobby' || (snap.phase === 'playing' && this.recordedMatchEnd)) {
       this.recordedMatchEnd = false;
       this.matchRecordBroken = { wave: false, kills: false, accuracy: false };
@@ -1424,6 +1472,17 @@ class NeonArenaApp {
       this.lastEventTick = snapshot.tick;
       this.renderer.ingestEvents(snapshot.events, this.localPlayerId, snapshot.players);
       this.playEventSounds(snapshot);
+      if (snapshot.mode === 'practice') {
+        const nowSec = performance.now() / 1000;
+        for (const ev of snapshot.events) {
+          if (ev.type === 'hit' && ev.attackerId === this.localPlayerId && ev.targetId !== this.localPlayerId) {
+            this.practiceHits.push({ time: nowSec, damage: ev.damage, crit: Boolean(ev.crit) });
+            this.practiceTotalDamage += ev.damage;
+            if (ev.crit) this.practiceCrits += 1;
+            this.practiceLastHit = { damage: ev.damage, crit: Boolean(ev.crit) };
+          }
+        }
+      }
     }
 
     // Server Reconciliation for local player
@@ -1723,7 +1782,20 @@ class NeonArenaApp {
     const secs = String(snap.timeLeft % 60).padStart(2, '0');
     let topHtml = '';
 
-    if (snap.mode === 'survival') {
+    if (snap.mode === 'practice') {
+      const dummyCount = players.filter((p) => p.botRole === 'dummy' && p.alive).length;
+      topHtml = `
+        <div class="flex items-center gap-2 sm:gap-3">
+          <span class="px-1.5 py-0.5 rounded bg-teal-500/20 border border-teal-400/50 font-display text-xs sm:text-sm font-bold text-teal-200 tracking-wide">PRACTICE</span>
+          <span class="text-slate-600">|</span>
+          <span class="text-[10px] sm:text-xs font-bold text-emerald-300 tracking-wide">INSTANT RELOAD</span>
+          <span class="text-slate-600">|</span>
+          <div class="text-left leading-tight">
+            <div class="text-[9px] uppercase tracking-wider text-slate-400">Targets</div>
+            <div class="font-display text-xs sm:text-sm font-bold text-amber-300">${dummyCount} / 4</div>
+          </div>
+        </div>`;
+    } else if (snap.mode === 'survival') {
       topHtml = `
         <div class="flex items-center gap-2">
           <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 font-display text-xs sm:text-sm font-bold text-cyan-300 tracking-wide">WAVE ${snap.wave}</span>
@@ -1880,6 +1952,76 @@ class NeonArenaApp {
       this.bossBarEl.classList.add('hidden');
     }
 
+    // Practice Range Live DPS Telemetry & Quick Weapon Rack
+    if (snap.mode === 'practice' && snap.phase === 'playing' && !this.isPaused) {
+      const nowSec = performance.now() / 1000;
+      const windowSec = 3.0;
+      this.practiceHits = this.practiceHits.filter((h) => nowSec - h.time <= windowSec);
+      const recentDamage = this.practiceHits.reduce((sum, h) => sum + h.damage, 0);
+      const liveDps = recentDamage > 0 ? Math.round(recentDamage / windowSec) : 0;
+      if (liveDps > this.practicePeakDps) {
+        this.practicePeakDps = liveDps;
+      }
+      const acc =
+        local && local.shotsFired > 0
+          ? Math.min(100, Math.round((local.shotsHit / local.shotsFired) * 100))
+          : 0;
+      const lastHitHtml = this.practiceLastHit
+        ? this.practiceLastHit.crit
+          ? `<span class="text-yellow-300 font-bold">CRIT ${this.practiceLastHit.damage}!</span>`
+          : `<span class="text-white">${this.practiceLastHit.damage}</span>`
+        : '<span class="text-slate-500">—</span>';
+
+      this.practiceHudEl.classList.remove('hidden');
+      const pHudHtml = `
+        <div class="flex items-center gap-3 sm:gap-4 whitespace-nowrap text-[10px] sm:text-[11px]">
+          <div class="flex items-baseline gap-1.5">
+            <span class="text-[9px] uppercase tracking-wider text-teal-300 font-bold">DPS</span>
+            <span class="font-display text-lg sm:text-xl font-bold leading-none ${liveDps > 0 ? 'text-cyan-300' : 'text-slate-500'}">${liveDps}</span>
+          </div>
+          <span class="text-slate-700">|</span>
+          <div><span class="text-slate-400">PEAK</span> <span class="text-amber-300 font-bold">${this.practicePeakDps}</span></div>
+          <div><span class="text-slate-400">LAST</span> ${lastHitHtml}</div>
+          <div class="hidden sm:block"><span class="text-slate-400">DMG</span> <span class="text-white">${this.practiceTotalDamage}</span></div>
+          <div class="hidden sm:block"><span class="text-slate-400">CRIT</span> <span class="text-yellow-300">${this.practiceCrits}</span></div>
+          <div><span class="text-slate-400">ACC</span> <span class="text-emerald-300 font-bold">${acc}%</span></div>
+          <button id="btn-practice-reset" type="button" class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-teal-300 text-[9px] uppercase tracking-wider text-slate-300 hover:text-teal-200 cursor-pointer">Reset</button>
+        </div>`;
+      if (this.setCachedHtml('practice_hud', this.practiceHudEl, pHudHtml)) {
+        document.getElementById('btn-practice-reset')?.addEventListener('click', () => {
+          this.resetPracticeTelemetry();
+          this.localClient.resetPracticeStats();
+          this.audio.playUiConfirm();
+        });
+      }
+
+      const activeId = local?.weapons[local.activeSlot]?.id;
+      this.practiceRackEl.classList.remove('hidden');
+      const rackHtml = WEAPON_ORDER.map((wid) => {
+        const cfg = WEAPONS[wid];
+        const selected = wid === activeId;
+        return `<button data-pw="${wid}" type="button" class="pw-btn px-2 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
+          selected
+            ? 'bg-slate-800 text-white border border-teal-300'
+            : 'bg-slate-950/70 text-slate-300 border border-slate-800 hover:border-slate-600'
+        }" style="${selected ? `border-color:${cfg.color};color:${cfg.color}` : ''}">${cfg.shortName}</button>`;
+      }).join('');
+      if (this.setCachedHtml('practice_rack', this.practiceRackEl, rackHtml)) {
+        this.practiceRackEl.querySelectorAll('.pw-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const wid = (btn as HTMLElement).dataset.pw as WeaponId;
+            if (!wid) return;
+            this.audio.unlock();
+            this.localClient.selectPracticeWeapon(wid);
+            this.audio.playPickup();
+          });
+        });
+      }
+    } else {
+      this.practiceHudEl.classList.add('hidden');
+      this.practiceRackEl.classList.add('hidden');
+    }
+
     // Bottom-Left Vitals (Shield, Health, Frags, Score)
     if (local) {
       const shVal = Math.ceil(local.shield);
@@ -2009,7 +2151,7 @@ class NeonArenaApp {
               ? `<span class="font-display text-sm sm:text-base font-bold tracking-wider text-amber-300">RELOADING</span>
                  <span class="text-xs font-mono-tabular text-slate-400">${local.reloadTimer.toFixed(1)}s</span>`
               : `<span class="font-display text-xl sm:text-2xl font-bold leading-none font-mono-tabular ${active.mag === 0 ? 'text-rose-400' : lowMag ? 'text-amber-300' : 'text-white'}">${active.mag}</span>
-                 <span class="text-xs font-mono-tabular text-slate-400">/ ${active.reserve}</span>`
+                 <span class="text-xs font-mono-tabular text-slate-400">/ ${snap.mode === 'practice' ? '∞' : active.reserve}</span>`
           }
         </div>
         ${ammoBarHtml}

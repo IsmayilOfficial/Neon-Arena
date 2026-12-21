@@ -1271,14 +1271,17 @@ export class ArenaRenderer {
     // Map-calibrated material palette
     const isFoundry = map.id === 'foundry_sector';
     const isCryo = map.id === 'cryo_outpost';
-    const baseBg = isFoundry ? '#121318' : isCryo ? '#0d1622' : '#0b111b';
-    const plateLight = isFoundry ? '#181a21' : isCryo ? '#121e2e' : '#101826';
-    const plateDark = isFoundry ? '#0e1015' : isCryo ? '#0b131e' : '#090e17';
+    const isPractice = map.id === 'practice_range';
+    const baseBg = isFoundry ? '#121318' : isCryo ? '#0d1622' : isPractice ? '#081519' : '#0b111b';
+    const plateLight = isFoundry ? '#181a21' : isCryo ? '#121e2e' : isPractice ? '#0d2026' : '#101826';
+    const plateDark = isFoundry ? '#0e1015' : isCryo ? '#0b131e' : isPractice ? '#071317' : '#090e17';
     const seamDark = 'rgba(2, 4, 8, 0.72)';
     const edgeRim = isCryo
       ? 'rgba(186, 230, 253, 0.055)'
       : isFoundry
       ? 'rgba(251, 191, 36, 0.04)'
+      : isPractice
+      ? 'rgba(45, 212, 191, 0.06)'
       : 'rgba(148, 163, 184, 0.05)';
 
     fctx.fillStyle = baseBg;
@@ -1293,7 +1296,16 @@ export class ArenaRenderer {
       map.height * 0.5,
       Math.max(map.width, map.height) * 0.65
     );
-    arenaLight.addColorStop(0, isCryo ? 'rgba(56, 189, 248, 0.07)' : isFoundry ? 'rgba(251, 146, 60, 0.06)' : 'rgba(34, 211, 238, 0.05)');
+    arenaLight.addColorStop(
+      0,
+      isCryo
+        ? 'rgba(56, 189, 248, 0.07)'
+        : isFoundry
+        ? 'rgba(251, 146, 60, 0.06)'
+        : isPractice
+        ? 'rgba(45, 212, 191, 0.075)'
+        : 'rgba(34, 211, 238, 0.05)'
+    );
     arenaLight.addColorStop(1, 'rgba(0, 0, 0, 0.25)');
     fctx.fillStyle = arenaLight;
     fctx.fillRect(0, 0, map.width, map.height);
@@ -1403,6 +1415,42 @@ export class ArenaRenderer {
         fctx.lineWidth = 0.8;
         fctx.strokeRect(d.x + 0.5, d.y + 0.5, d.w - 1, d.h - 1);
       }
+    }
+
+    // Practice Range distance rails & firing bay markings
+    if (isPractice) {
+      fctx.save();
+      fctx.font = 'bold 9px monospace';
+      fctx.textAlign = 'center';
+      const markers = [
+        { x: 336, label: 'CLOSE · 100M', rail: false },
+        { x: 500, label: 'MID · 250M', rail: true },
+        { x: 690, label: 'HEAVY · 450M', rail: true },
+        { x: 920, label: 'LONG · 680M', rail: true },
+      ];
+      for (const m of markers) {
+        fctx.strokeStyle = 'rgba(45, 212, 191, 0.22)';
+        fctx.lineWidth = 1;
+        fctx.setLineDash([4, 4]);
+        fctx.beginPath();
+        fctx.moveTo(m.x, 120);
+        fctx.lineTo(m.x, 500);
+        fctx.stroke();
+        fctx.setLineDash([]);
+        if (m.rail) {
+          // Subtle recessed patrol track
+          fctx.fillStyle = 'rgba(45, 212, 191, 0.08)';
+          fctx.fillRect(m.x - 3, 148, 6, 324);
+          fctx.strokeStyle = 'rgba(45, 212, 191, 0.28)';
+          fctx.strokeRect(m.x - 3, 148, 6, 324);
+        }
+        fctx.fillStyle = 'rgba(94, 234, 212, 0.65)';
+        fctx.fillText(m.label, m.x, 58);
+      }
+      fctx.fillStyle = 'rgba(45, 212, 191, 0.5)';
+      fctx.fillText('WEAPON RACK', 129, 64);
+      fctx.fillText('FIRING LINE', 238, 92);
+      fctx.restore();
     }
 
     // Baked Ambient Occlusion & directional drop shadows under walls onto floor
@@ -2171,7 +2219,14 @@ export class ArenaRenderer {
           (pk.type === 'double_damage' || pk.type === 'overshield' || pk.type === 'speed') &&
           pk.respawnTimer > 0
         ) {
-          const totalRespawn = pk.type === 'double_damage' ? 28 : pk.type === 'overshield' ? 24 : 18;
+          const totalRespawn =
+            snapshot.mode === 'practice'
+              ? 3
+              : pk.type === 'double_damage'
+              ? 28
+              : pk.type === 'overshield'
+              ? 24
+              : 18;
           const pct = Math.max(0, Math.min(1, 1 - pk.respawnTimer / totalRespawn));
           ctx.strokeStyle =
             pk.type === 'double_damage'
@@ -2229,6 +2284,24 @@ export class ArenaRenderer {
       ctx.font = 'bold 7px monospace';
       ctx.textAlign = 'center';
       ctx.fillText(label, pk.x, py + 2.5);
+
+      if (snapshot.mode === 'practice') {
+        const subLabel =
+          pk.type === 'weapon' && pk.weaponId
+            ? WEAPONS[pk.weaponId].shortName
+            : pk.type === 'double_damage'
+            ? '2X DMG'
+            : pk.type === 'overshield'
+            ? 'SHIELD'
+            : pk.type === 'speed'
+            ? 'SPEED'
+            : '';
+        if (subLabel) {
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+          ctx.font = 'bold 6px monospace';
+          ctx.fillText(subLabel, pk.x, pk.y + 13.5);
+        }
+      }
 
       if (
         localPlayer &&
@@ -2630,6 +2703,20 @@ export class ArenaRenderer {
       };
     }
 
+    if (p.botRole === 'dummy') {
+      const heavy = p.maxHp >= 180;
+      return {
+        primary: heavy ? '#b45309' : '#d97706',
+        secondary: heavy ? '#f59e0b' : '#fbbf24',
+        highlight: '#fef3c7',
+        dark: '#2b1806',
+        visor: '#2dd4bf',
+        ringColor: heavy ? '#f59e0b' : '#2dd4bf',
+        glowRgba: heavy ? 'rgba(245, 158, 11, 0.22)' : 'rgba(45, 212, 191, 0.18)',
+        roleKind: heavy ? 'tank' : 'enemy',
+      };
+    }
+
     const isAlly =
       snapshot.mode !== 'ffa' &&
       ((localPlayer && p.team === localPlayer.team) || (!localPlayer && p.team === 1));
@@ -2681,7 +2768,7 @@ export class ArenaRenderer {
 
       const isLocal = p.id === localPlayerId;
       const isBoss = p.botRole === 'boss';
-      const isTank = p.botRole === 'tank';
+      const isTank = p.botRole === 'tank' || (p.botRole === 'dummy' && p.maxHp >= 180);
       const isChaser = p.botRole === 'chaser';
       const radius = isBoss ? 14 : isTank ? 12 : PLAYER_RADIUS;
       const palette = this.getCharacterPalette(p, snapshot, localPlayer, isLocal);
@@ -3325,6 +3412,14 @@ export class ArenaRenderer {
     if (p.maxShield > 0) {
       ctx.fillStyle = '#38bdf8';
       ctx.fillRect(barX, barY, (Math.min(p.shield, p.maxShield) / p.maxShield) * barW, 2);
+    }
+
+    if (p.botRole === 'dummy') {
+      ctx.font = 'bold 6px monospace';
+      ctx.fillStyle = '#fde68a';
+      ctx.textAlign = 'center';
+      const info = p.maxShield > 0 ? `${Math.ceil(p.shield)}S · ${Math.ceil(p.hp)}H` : `${Math.ceil(p.hp)}H`;
+      ctx.fillText(info, px, barY + 10);
     }
   }
 

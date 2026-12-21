@@ -24,12 +24,12 @@ export const DASH_SPEED = 480;
 export const MAX_PLAYERS_PER_ROOM = 12;
 export const MIN_PLAYERS_PER_ROOM = 2;
 
-export type GameMode = 'ffa' | 'tdm' | 'ctf' | 'survival';
-export type MapId = 'gridline_relay' | 'foundry_sector' | 'cryo_outpost';
+export type GameMode = 'ffa' | 'tdm' | 'ctf' | 'survival' | 'practice';
+export type MapId = 'gridline_relay' | 'foundry_sector' | 'cryo_outpost' | 'practice_range';
 export type TeamId = 0 | 1 | 2; // 0 = neutral/FFA, 1 = Alpha (Cyan), 2 = Bravo (Crimson)
 export type WeaponId = 'assault_rifle' | 'pistol' | 'shotgun' | 'plasma_launcher' | 'sniper';
 export type PickupType = 'weapon' | 'ammo' | 'health' | 'speed' | 'overshield' | 'double_damage';
-export type EnemyArchetype = 'chaser' | 'shooter' | 'tank' | 'boss';
+export type EnemyArchetype = 'chaser' | 'shooter' | 'tank' | 'boss' | 'dummy';
 
 export type BossVariant = 'juggernaut' | 'tempest' | 'pyro';
 

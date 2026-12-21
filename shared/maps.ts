@@ -248,6 +248,58 @@ export const MAPS: Record<MapId, MapDefinition> = {
       { x: 1135, y: 360, w: 70, h: 80, style: 'pad' },
     ],
   },
+
+  practice_range: {
+    id: 'practice_range',
+    name: 'Practice Range',
+    subtitle: 'Tactical firing bay with all 5 weapons, instant reload, and moving targets',
+    width: 1120,
+    height: 620,
+    themeColor: '#2dd4bf',
+    walls: [
+      ...boundaryWalls(1120, 620),
+      // Low firing-bay booth dividers flanking the player spawn (open middle firing lane)
+      { x: 224, y: 24, w: 20, h: 72, kind: 'wall' },
+      { x: 224, y: 524, w: 20, h: 72, kind: 'wall' },
+      // Side cover pillars for peek / dash / grenade bounce practice
+      { x: 376, y: 74, w: 36, h: 36, kind: 'pillar' },
+      { x: 376, y: 510, w: 36, h: 36, kind: 'pillar' },
+      { x: 760, y: 80, w: 32, h: 32, kind: 'crate' },
+      { x: 760, y: 508, w: 32, h: 32, kind: 'crate' },
+    ],
+    spawns: [
+      { x: 136, y: 310, team: 1 },
+      { x: 340, y: 210, team: 2 },
+      { x: 500, y: 310, team: 2 },
+      { x: 690, y: 310, team: 2 },
+      { x: 920, y: 310, team: 2 },
+    ],
+    pickups: [
+      { id: 'pr_ar', type: 'weapon', weaponId: 'assault_rifle', x: 84, y: 120 },
+      { id: 'pr_pistol', type: 'weapon', weaponId: 'pistol', x: 84, y: 215 },
+      { id: 'pr_shotgun', type: 'weapon', weaponId: 'shotgun', x: 84, y: 405 },
+      { id: 'pr_plasma', type: 'weapon', weaponId: 'plasma_launcher', x: 84, y: 500 },
+      { id: 'pr_sniper', type: 'weapon', weaponId: 'sniper', x: 174, y: 120 },
+      { id: 'pr_dd', type: 'double_damage', x: 174, y: 500 },
+      { id: 'pr_speed', type: 'speed', x: 174, y: 405 },
+      { id: 'pr_over', type: 'overshield', x: 174, y: 215 },
+    ],
+    barrels: [
+      { id: 'pr_b1', x: 575, y: 525 },
+      { id: 'pr_b2', x: 575, y: 95 },
+    ],
+    hazards: [],
+    flags: {
+      alpha: { x: 136, y: 310 },
+      bravo: { x: 960, y: 310 },
+    },
+    decals: [
+      { x: 42, y: 74, w: 178, h: 472, style: 'pad' },
+      { x: 244, y: 140, w: 820, h: 340, style: 'lane' },
+      { x: 234, y: 100, w: 12, h: 420, style: 'hazard' },
+    ],
+  },
 };
 
 export const MAP_ORDER: MapId[] = ['gridline_relay', 'foundry_sector', 'cryo_outpost'];
+

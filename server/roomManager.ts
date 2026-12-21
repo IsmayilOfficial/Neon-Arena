@@ -11,7 +11,7 @@ import type {
   RoomSummary,
   ServerMessage,
 } from '../shared/types.ts';
-import { MAPS } from '../shared/maps.ts';
+import { MAP_ORDER } from '../shared/maps.ts';
 import { GameRoom } from './gameRoom.ts';
 
 interface ClientSession {
@@ -338,9 +338,9 @@ export class RoomManager {
   }
 
   private sanitizeConfig(raw: RoomConfig): RoomConfig {
-    const modes = ['ffa', 'tdm', 'ctf', 'survival'] as const;
-    const mode = modes.includes(raw?.mode) ? raw.mode : 'ffa';
-    const mapId = raw?.mapId && MAPS[raw.mapId] ? raw.mapId : 'gridline_relay';
+    const onlineModes: readonly string[] = ['ffa', 'tdm', 'ctf', 'survival'];
+    const mode = raw?.mode && onlineModes.includes(raw.mode) ? raw.mode : 'ffa';
+    const mapId = raw?.mapId && MAP_ORDER.includes(raw.mapId) ? raw.mapId : 'gridline_relay';
     const maxPlayers = Math.max(
       MIN_PLAYERS_PER_ROOM,
       Math.min(MAX_PLAYERS_PER_ROOM, Math.floor(Number(raw?.maxPlayers) || 8))

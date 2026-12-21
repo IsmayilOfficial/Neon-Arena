@@ -80,6 +80,26 @@ const BARREL_MAX_HP = 45;
 const BARREL_RESPAWN_TIME = 20;
 const HAZARD_HIT_COOLDOWN = 0.55;
 
+interface PracticeDummySpec {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  hp: number;
+  shield: number;
+  ampY: number;
+  speed: number;
+  phase: number;
+  weapon: WeaponId;
+}
+
+const PRACTICE_DUMMIES: PracticeDummySpec[] = [
+  { id: 'dummy_close', name: 'CLOSE BOT', x: 336, y: 230, hp: 100, shield: 0, ampY: 0, speed: 0, phase: 0, weapon: 'pistol' },
+  { id: 'dummy_mid', name: 'MID STRAFER', x: 500, y: 310, hp: 100, shield: 100, ampY: 135, speed: 1.55, phase: 0.4, weapon: 'assault_rifle' },
+  { id: 'dummy_heavy', name: 'HEAVY ARMOR', x: 690, y: 310, hp: 200, shield: 150, ampY: 120, speed: 0.95, phase: 2.1, weapon: 'plasma_launcher' },
+  { id: 'dummy_long', name: 'LONG RAIL', x: 920, y: 310, hp: 120, shield: 100, ampY: 155, speed: 2.15, phase: 1.2, weapon: 'sniper' },
+];
+
 export class GameRoom {
   readonly code: string;
   config: RoomConfig;
@@ -170,7 +190,7 @@ export class GameRoom {
         ? 3
         : 999;
 
-    this.timeLeft = this.config.mode === 'survival' ? 0 : 300;
+    this.timeLeft = this.config.mode === 'survival' || this.config.mode === 'practice' ? 0 : 300;
 
     this.pickups = this.map.pickups.map((p) => ({
       id: p.id,
@@ -334,7 +354,7 @@ export class GameRoom {
       p.team = 0;
       return;
     }
-    if (this.config.mode === 'survival') {
+    if (this.config.mode === 'survival' || this.config.mode === 'practice') {
       p.team = 1;
       return;
     }
@@ -348,7 +368,9 @@ export class GameRoom {
   }
 
   private assignTeam(isEnemyWaveBot: boolean): TeamId {
-    if (this.config.mode === 'survival') return isEnemyWaveBot ? 2 : 1;
+    if (this.config.mode === 'survival' || this.config.mode === 'practice') {
+      return isEnemyWaveBot ? 2 : 1;
+    }
     if (this.config.mode === 'ffa') return 0;
     let alpha = 0;
     let bravo = 0;
@@ -360,8 +382,8 @@ export class GameRoom {
   }
 
   syncBotsToTarget(): void {
-    if (this.config.mode === 'survival') {
-      // Remove non-wave arena bots; survival wave bots are managed by wave spawner
+    if (this.config.mode === 'survival' || this.config.mode === 'practice') {
+      // Remove non-wave arena bots; survival/practice bots are managed explicitly
       for (const [id, p] of this.players.entries()) {
         if (p.isBot && !p.botRole) {
           this.players.delete(id);
@@ -477,7 +499,97 @@ export class GameRoom {
 
     if (this.config.mode === 'survival') {
       this.startNextWave();
+    } else if (this.config.mode === 'practice') {
+      this.spawnPracticeDummies();
     }
+  }
+
+  private spawnPracticeDummies(): void {
+    for (const spec of PRACTICE_DUMMIES) {
+      const dummy: PlayerState = {
+        id: spec.id,
+        name: spec.name,
+        team: 2,
+        isBot: true,
+        botRole: 'dummy',
+        x: spec.x,
+        y: spec.y,
+        vx: 0,
+        vy: 0,
+        aimAngle: Math.PI,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        shield: spec.shield,
+        maxShield: spec.shield,
+        alive: true,
+        deathCamTimer: 0,
+        lastKillerId: null,
+        respawnTimer: 0,
+        spawnShieldTimer: 0,
+        lastDamagedTimer: 10,
+        weapons: [createWeaponSlot(spec.weapon), createWeaponSlot('pistol')],
+        activeSlot: 0,
+        reloadTimer: 0,
+        fireCooldown: 0,
+        meleeCooldown: 0,
+        grenades: 0,
+        grenadeCooldown: 0,
+        dashCooldown: 0,
+        dashTimer: 0,
+        speedBoostTimer: 0,
+        doubleDamageTimer: 0,
+        hitFlashTimer: 0,
+        kills: 0,
+        deaths: 0,
+        captures: 0,
+        score: 0,
+        shotsFired: 0,
+        shotsHit: 0,
+        ping: 0,
+        connected: true,
+        lastProcessedSeq: 0,
+        upgrades: createDefaultUpgrades(),
+      };
+      this.players.set(spec.id, dummy);
+    }
+  }
+
+  selectPracticeWeapon(playerId: string, weaponId: WeaponId): boolean {
+    if (this.config.mode !== 'practice') return false;
+    const p = this.players.get(playerId);
+    if (!p || !p.alive) return false;
+    const existingIdx = p.weapons.findIndex((w) => w.id === weaponId);
+    if (existingIdx !== -1) {
+      p.activeSlot = existingIdx as 0 | 1;
+      const slot = p.weapons[p.activeSlot];
+      slot.mag = WEAPONS[slot.id].magSize;
+      slot.reserve = WEAPONS[slot.id].reserveMax;
+    } else {
+      const slot = createWeaponSlot(weaponId);
+      slot.reserve = WEAPONS[weaponId].reserveMax;
+      p.weapons[p.activeSlot] = slot;
+    }
+    p.reloadTimer = 0;
+    p.fireCooldown = 0;
+    this.pendingEvents.push({
+      type: 'pickup',
+      x: p.x,
+      y: p.y,
+      playerId: p.id,
+      label: `EQUIPPED ${WEAPONS[weaponId].shortName}`,
+    });
+    return true;
+  }
+
+  resetPracticeStats(playerId: string): void {
+    if (this.config.mode !== 'practice') return;
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.kills = 0;
+    p.deaths = 0;
+    p.score = 0;
+    p.shotsFired = 0;
+    p.shotsHit = 0;
   }
 
   private getBossSpec(wave: number): {
@@ -654,15 +766,15 @@ export class GameRoom {
 
     if (this.phase === 'playing' && hasConnectedHuman) {
       // Match timer (PvP modes)
-      if (this.config.mode !== 'survival') {
-        this.timeLeft = Math.max(0, this.timeLeft - dt);
-        if (this.timeLeft <= 0) {
-          this.endMatchByTimer();
-        }
-      } else {
+      if (this.config.mode === 'survival') {
         this.stepSurvivalDirector(dt);
         if (this.upgradeChoiceActive) {
           return this.buildSnapshot(true);
+        }
+      } else if (this.config.mode !== 'practice') {
+        this.timeLeft = Math.max(0, this.timeLeft - dt);
+        if (this.timeLeft <= 0) {
+          this.endMatchByTimer();
         }
       }
 
@@ -687,6 +799,24 @@ export class GameRoom {
           }
           p.respawnTimer -= dt;
           if (p.respawnTimer <= 0) {
+            if (p.botRole === 'dummy') {
+              const spec = PRACTICE_DUMMIES.find((d) => d.id === p.id);
+              p.alive = true;
+              p.hp = p.maxHp;
+              p.shield = p.maxShield;
+              p.vx = 0;
+              p.vy = 0;
+              p.respawnTimer = 0;
+              p.spawnShieldTimer = 0;
+              p.lastDamagedTimer = 10;
+              p.hitFlashTimer = 0;
+              if (spec) {
+                const t = this.tick * TICK_DT;
+                p.x = spec.x;
+                p.y = spec.y + Math.sin(t * spec.speed + spec.phase) * spec.ampY;
+              }
+              continue;
+            }
             // Wave enemies don't respawn; they get pruned
             if (p.isBot && p.botRole) {
               this.players.delete(p.id);
@@ -695,6 +825,24 @@ export class GameRoom {
             }
             this.respawnPlayer(p, false);
           }
+          continue;
+        }
+
+        if (p.botRole === 'dummy') {
+          const spec = PRACTICE_DUMMIES.find((d) => d.id === p.id);
+          if (spec) {
+            const t = this.tick * TICK_DT;
+            const targetY = spec.y + Math.sin(t * spec.speed + spec.phase) * spec.ampY;
+            p.vx = 0;
+            p.vy = spec.ampY > 0 ? (targetY - p.y) / dt : 0;
+            p.x = spec.x;
+            p.y = targetY;
+            const human = playerList.find((h) => !h.isBot && h.alive);
+            if (human) {
+              p.aimAngle = Math.atan2(human.y - p.y, human.x - p.x);
+            }
+          }
+          stepPlayerVitals(p, dt);
           continue;
         }
 
@@ -995,12 +1143,22 @@ export class GameRoom {
       this.tryInteractWeaponPickup(p);
     }
 
-    // Reload
+    // Reload (instant reload + endless reserve/grenades in Practice Range)
     const slot = p.weapons[p.activeSlot];
     const cfg = WEAPONS[slot.id];
-    const reloadDur = cfg.reloadTime * p.upgrades.reloadMult;
+    const isPracticeHuman = this.config.mode === 'practice' && !p.isBot;
+    if (isPracticeHuman) {
+      slot.reserve = cfg.reserveMax;
+      p.grenades = p.upgrades.maxGrenades;
+    }
+    const reloadDur = isPracticeHuman ? 0 : cfg.reloadTime * p.upgrades.reloadMult;
     if (input.reload && p.reloadTimer <= 0 && slot.mag < cfg.magSize && slot.reserve > 0) {
-      p.reloadTimer = reloadDur;
+      if (isPracticeHuman) {
+        slot.mag = cfg.magSize;
+        p.reloadTimer = 0;
+      } else {
+        p.reloadTimer = reloadDur;
+      }
     }
 
     // Melee attack
@@ -1019,7 +1177,12 @@ export class GameRoom {
       if (slot.mag > 0) {
         this.fireWeapon(p);
       } else if (slot.reserve > 0) {
-        p.reloadTimer = reloadDur;
+        if (isPracticeHuman) {
+          slot.mag = cfg.magSize;
+          this.fireWeapon(p);
+        } else {
+          p.reloadTimer = reloadDur;
+        }
       }
     }
   }
@@ -1027,13 +1190,19 @@ export class GameRoom {
   private fireWeapon(p: PlayerState): void {
     const slot = p.weapons[p.activeSlot];
     const cfg = WEAPONS[slot.id];
+    const isPracticeHuman = this.config.mode === 'practice' && !p.isBot;
     slot.mag -= 1;
     p.shotsFired += cfg.pellets;
     p.fireCooldown = cfg.fireInterval;
 
-    // Auto-reload when magazine hits zero
+    // Auto-reload when magazine hits zero (instant in Practice Range)
     if (slot.mag === 0 && slot.reserve > 0) {
-      p.reloadTimer = cfg.reloadTime * p.upgrades.reloadMult;
+      if (isPracticeHuman) {
+        slot.mag = cfg.magSize;
+        p.reloadTimer = 0;
+      } else {
+        p.reloadTimer = cfg.reloadTime * p.upgrades.reloadMult;
+      }
     }
 
     const isMoving = Math.hypot(p.vx, p.vy) > 25;
@@ -1762,7 +1931,7 @@ export class GameRoom {
     if (barrel.hp <= 0) {
       // Deactivate BEFORE splash so chain reactions cannot recurse infinitely
       barrel.active = false;
-      barrel.respawnTimer = BARREL_RESPAWN_TIME;
+      barrel.respawnTimer = this.config.mode === 'practice' ? 5 : BARREL_RESPAWN_TIME;
       this.detonateSplash(
         barrel.x,
         barrel.y,
@@ -1914,7 +2083,7 @@ export class GameRoom {
     const hasEnemyKiller = killer !== null && !isSelfKill;
     victim.deathCamTimer = !victim.isBot && hasEnemyKiller ? DEATH_CAM_TIME : 0;
     victim.lastKillerId = hasEnemyKiller ? killer.id : null;
-    victim.respawnTimer = RESPAWN_TIME;
+    victim.respawnTimer = victim.botRole === 'dummy' ? 1.1 : RESPAWN_TIME;
     this.dropCarriedFlag(victim.id);
     this.killStreaks.delete(victim.id);
 
@@ -1927,36 +2096,38 @@ export class GameRoom {
         else if (killer.team === 2) this.teamScores.bravo += 1;
       }
 
-      let ks = this.killStreaks.get(killer.id);
-      if (!ks) {
-        ks = { streak: 0, multi: 0, timer: 0 };
-        this.killStreaks.set(killer.id, ks);
-      }
-      ks.streak += 1;
-      ks.multi = ks.timer > 0 ? ks.multi + 1 : 1;
-      ks.timer = 4.5;
+      if (victim.botRole !== 'dummy') {
+        let ks = this.killStreaks.get(killer.id);
+        if (!ks) {
+          ks = { streak: 0, multi: 0, timer: 0 };
+          this.killStreaks.set(killer.id, ks);
+        }
+        ks.streak += 1;
+        ks.multi = ks.timer > 0 ? ks.multi + 1 : 1;
+        ks.timer = 4.5;
 
-      let label: string | null = null;
-      let tier = 0;
-      if (ks.multi === 2) {
-        label = 'DOUBLE KILL';
-        tier = 1;
-      } else if (ks.multi === 3) {
-        label = 'TRIPLE KILL';
-        tier = 2;
-      } else if (ks.multi >= 4 || (ks.streak >= 5 && ks.streak % 5 === 0)) {
-        label = 'RAMPAGE';
-        tier = 3;
-      }
+        let label: string | null = null;
+        let tier = 0;
+        if (ks.multi === 2) {
+          label = 'DOUBLE KILL';
+          tier = 1;
+        } else if (ks.multi === 3) {
+          label = 'TRIPLE KILL';
+          tier = 2;
+        } else if (ks.multi >= 4 || (ks.streak >= 5 && ks.streak % 5 === 0)) {
+          label = 'RAMPAGE';
+          tier = 3;
+        }
 
-      if (label && tier > 0) {
-        this.pendingEvents.push({
-          type: 'killstreak',
-          playerId: killer.id,
-          playerName: killer.name,
-          label,
-          tier,
-        });
+        if (label && tier > 0) {
+          this.pendingEvents.push({
+            type: 'killstreak',
+            playerId: killer.id,
+            playerName: killer.name,
+            label,
+            tier,
+          });
+        }
       }
     } else if (isSelfKill) {
       victim.score = Math.max(0, victim.score - 50);
@@ -1995,8 +2166,10 @@ export class GameRoom {
       if (existingIdx !== -1) {
         const slot = p.weapons[existingIdx];
         slot.reserve = WEAPONS[slot.id].reserveMax;
-        pickup.active = false;
-        pickup.respawnTimer = PICKUP_RESPAWN.weapon;
+        if (this.config.mode !== 'practice') {
+          pickup.active = false;
+          pickup.respawnTimer = PICKUP_RESPAWN.weapon;
+        }
         this.pendingEvents.push({
           type: 'pickup',
           x: pickup.x,
@@ -2009,9 +2182,13 @@ export class GameRoom {
 
       // Forced choice: replace currently equipped weapon
       p.weapons[p.activeSlot] = createWeaponSlot(pickup.weaponId);
+      if (this.config.mode === 'practice') {
+        p.weapons[p.activeSlot].reserve = WEAPONS[pickup.weaponId].reserveMax;
+      } else {
+        pickup.active = false;
+        pickup.respawnTimer = PICKUP_RESPAWN.weapon;
+      }
       p.reloadTimer = 0;
-      pickup.active = false;
-      pickup.respawnTimer = PICKUP_RESPAWN.weapon;
       this.pendingEvents.push({
         type: 'pickup',
         x: pickup.x,
@@ -2024,6 +2201,7 @@ export class GameRoom {
   }
 
   private stepPickups(dt: number): void {
+    const isPractice = this.config.mode === 'practice';
     for (const pickup of this.pickups) {
       if (!pickup.active) {
         pickup.respawnTimer -= dt;
@@ -2035,13 +2213,13 @@ export class GameRoom {
       }
 
       for (const p of this.players.values()) {
-        if (!p.alive || p.botRole) continue; // Wave enemies ignore pickups
+        if (!p.alive || p.botRole) continue; // Wave enemies & dummies ignore pickups
         if (Math.hypot(p.x - pickup.x, p.y - pickup.y) > 22) continue;
 
         if (pickup.type === 'health' && p.hp < p.maxHp) {
           p.hp = Math.min(p.maxHp, p.hp + 55);
           pickup.active = false;
-          pickup.respawnTimer = PICKUP_RESPAWN.health;
+          pickup.respawnTimer = isPractice ? 3 : PICKUP_RESPAWN.health;
           this.pendingEvents.push({
             type: 'pickup',
             x: pickup.x,
@@ -2053,7 +2231,7 @@ export class GameRoom {
         } else if (pickup.type === 'overshield' && p.shield < MAX_OVERSHIELD) {
           p.shield = Math.min(MAX_OVERSHIELD, Math.max(p.shield, p.maxShield) + 75);
           pickup.active = false;
-          pickup.respawnTimer = PICKUP_RESPAWN.overshield;
+          pickup.respawnTimer = isPractice ? 3 : PICKUP_RESPAWN.overshield;
           this.pendingEvents.push({
             type: 'pickup',
             x: pickup.x,
@@ -2065,7 +2243,7 @@ export class GameRoom {
         } else if (pickup.type === 'speed') {
           p.speedBoostTimer = 8.0;
           pickup.active = false;
-          pickup.respawnTimer = PICKUP_RESPAWN.speed;
+          pickup.respawnTimer = isPractice ? 3 : PICKUP_RESPAWN.speed;
           this.pendingEvents.push({
             type: 'pickup',
             x: pickup.x,
@@ -2077,7 +2255,7 @@ export class GameRoom {
         } else if (pickup.type === 'double_damage') {
           p.doubleDamageTimer = DOUBLE_DAMAGE_DURATION;
           pickup.active = false;
-          pickup.respawnTimer = PICKUP_RESPAWN.double_damage;
+          pickup.respawnTimer = isPractice ? 3 : PICKUP_RESPAWN.double_damage;
           this.pendingEvents.push({
             type: 'pickup',
             x: pickup.x,
