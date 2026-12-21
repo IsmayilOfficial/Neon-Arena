@@ -2080,11 +2080,35 @@ export class ArenaRenderer {
 
     for (const pk of snapshot.pickups) {
       if (!pk.active) {
-        ctx.strokeStyle = 'rgba(100, 116, 139, 0.28)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle =
+          pk.type === 'double_damage'
+            ? 'rgba(244, 114, 182, 0.35)'
+            : pk.type === 'overshield'
+            ? 'rgba(34, 211, 238, 0.32)'
+            : pk.type === 'speed'
+            ? 'rgba(251, 191, 36, 0.32)'
+            : 'rgba(100, 116, 139, 0.28)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.arc(pk.x, pk.y, 7, 0, Math.PI * 2);
         ctx.stroke();
+        if (
+          (pk.type === 'double_damage' || pk.type === 'overshield' || pk.type === 'speed') &&
+          pk.respawnTimer > 0
+        ) {
+          const totalRespawn = pk.type === 'double_damage' ? 28 : pk.type === 'overshield' ? 24 : 18;
+          const pct = Math.max(0, Math.min(1, 1 - pk.respawnTimer / totalRespawn));
+          ctx.strokeStyle =
+            pk.type === 'double_damage'
+              ? '#f472b6'
+              : pk.type === 'overshield'
+              ? '#22d3ee'
+              : '#fbbf24';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, 7, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+          ctx.stroke();
+        }
         continue;
       }
 
@@ -2096,6 +2120,9 @@ export class ArenaRenderer {
       } else if (pk.type === 'speed') {
         color = '#fbbf24';
         label = '>';
+      } else if (pk.type === 'double_damage') {
+        color = '#f472b6';
+        label = '2X';
       } else if (pk.type === 'ammo') {
         color = '#cbd5e1';
         label = 'A';
@@ -2673,6 +2700,17 @@ export class ArenaRenderer {
         ctx.stroke();
       }
 
+      if (p.doubleDamageTimer > 0) {
+        const pulse = Math.sin(nowSec * 16) * 0.9;
+        ctx.strokeStyle = 'rgba(244, 114, 182, 0.9)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius + 5.2 + pulse, nowSec * 3, nowSec * 3 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
       if (vis.knockTimer > 0 || vis.smoothSpeed > 185) {
         const speedMag = Math.hypot(p.vx, p.vy);
         const kx = speedMag > 30 ? p.vx / speedMag : vis.knockDirX;
@@ -2801,7 +2839,13 @@ export class ArenaRenderer {
     ctx.strokeStyle = flash ? '#ffffff' : '#070a10';
     ctx.lineWidth = 0.7;
     ctx.stroke();
-    ctx.fillStyle = flash ? '#ffffff' : p.speedBoostTimer > 0 ? '#fde047' : palette.secondary;
+    ctx.fillStyle = flash
+      ? '#ffffff'
+      : p.doubleDamageTimer > 0
+      ? '#f472b6'
+      : p.speedBoostTimer > 0
+      ? '#fde047'
+      : palette.secondary;
     ctx.fillRect(-9.2, -3.8, 1.6, 2.4);
     ctx.fillRect(-9.2, 1.4, 1.6, 2.4);
 

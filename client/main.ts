@@ -1525,8 +1525,11 @@ class NeonArenaApp {
               ${upgCount > 0 ? `<span class="text-[9px] px-1 rounded bg-emerald-400/20 text-emerald-300 font-bold">UPG ${upgCount}</span>` : ''}
             </div>
             ${
-              local.speedBoostTimer > 0
-                ? `<span class="text-[10px] font-mono-tabular font-bold text-amber-300">BOOST ${local.speedBoostTimer.toFixed(1)}s</span>`
+              local.doubleDamageTimer > 0 || local.speedBoostTimer > 0
+                ? `<div class="flex items-center gap-1.5 text-[10px] font-mono-tabular font-bold">
+                    ${local.doubleDamageTimer > 0 ? `<span class="text-pink-400">2X ${local.doubleDamageTimer.toFixed(1)}s</span>` : ''}
+                    ${local.speedBoostTimer > 0 ? `<span class="text-amber-300">SPD ${local.speedBoostTimer.toFixed(1)}s</span>` : ''}
+                  </div>`
                 : `<span class="text-[10px] font-mono-tabular text-slate-400">K <span class="text-white">${local.kills}</span> · D <span class="text-slate-300">${local.deaths}</span> · <span class="text-amber-300">${local.score}</span></span>`
             }
           </div>

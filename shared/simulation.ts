@@ -242,6 +242,9 @@ export function stepPlayerVitals(player: PlayerState, dt: number): void {
   if (player.speedBoostTimer > 0) {
     player.speedBoostTimer = Math.max(0, player.speedBoostTimer - dt);
   }
+  if (player.doubleDamageTimer > 0) {
+    player.doubleDamageTimer = Math.max(0, player.doubleDamageTimer - dt);
+  }
   if (player.hitFlashTimer > 0) {
     player.hitFlashTimer = Math.max(0, player.hitFlashTimer - dt);
   }

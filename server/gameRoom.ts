@@ -14,6 +14,8 @@ import { segmentIntersectsAABB, SpatialGrid } from '../shared/spatial.ts';
 import {
   createDefaultUpgrades,
   DEATH_CAM_TIME,
+  DOUBLE_DAMAGE_DURATION,
+  DOUBLE_DAMAGE_MULT,
   MAX_GRENADES,
   MAX_HP,
   MAX_OVERSHIELD,
@@ -69,6 +71,7 @@ const PICKUP_RESPAWN: Record<string, number> = {
   health: 12,
   speed: 18,
   overshield: 24,
+  double_damage: 28,
 };
 
 const BARREL_RADIUS = 10;
@@ -273,6 +276,7 @@ export class GameRoom {
       dashCooldown: 0,
       dashTimer: 0,
       speedBoostTimer: 0,
+      doubleDamageTimer: 0,
       hitFlashTimer: 0,
       kills: 0,
       deaths: 0,
@@ -417,6 +421,7 @@ export class GameRoom {
         dashCooldown: 0,
         dashTimer: 0,
         speedBoostTimer: 0,
+        doubleDamageTimer: 0,
         hitFlashTimer: 0,
         kills: 0,
         deaths: 0,
@@ -604,6 +609,7 @@ export class GameRoom {
       dashCooldown: 0,
       dashTimer: 0,
       speedBoostTimer: 0,
+      doubleDamageTimer: 0,
       hitFlashTimer: 0,
       kills: 0,
       deaths: 0,
@@ -1039,7 +1045,9 @@ export class GameRoom {
     const wallCheck = this.grid.segmentHitsWall(p.x, p.y, spawnX, spawnY, 2);
     const safeX = wallCheck.hit ? p.x + Math.cos(p.aimAngle) * 4 : spawnX;
     const safeY = wallCheck.hit ? p.y + Math.sin(p.aimAngle) * 4 : spawnY;
-    const scaledDamage = Math.round(cfg.damage * p.upgrades.damageMult);
+    const ddMult = p.doubleDamageTimer > 0 ? DOUBLE_DAMAGE_MULT : 1.0;
+    const scaledDamage = Math.round(cfg.damage * p.upgrades.damageMult * ddMult);
+    const projColor = p.doubleDamageTimer > 0 ? '#f472b6' : cfg.color;
 
     for (let i = 0; i < cfg.pellets; i++) {
       const offset = (Math.random() - 0.5) * 2 * totalSpread;
@@ -1061,7 +1069,7 @@ export class GameRoom {
         knockback: cfg.knockback,
         distanceLeft: cfg.range,
         radius: cfg.projectileRadius,
-        color: cfg.color,
+        color: projColor,
       });
     }
 
@@ -1354,7 +1362,8 @@ export class GameRoom {
       if (!this.grid.hasLineOfSight(p.x, p.y, target.x, target.y)) continue;
 
       landed = true;
-      const dmg = p.botRole === 'chaser' ? 32 : p.botRole === 'boss' ? 58 : MELEE_CONFIG.damage;
+      const baseDmg = p.botRole === 'chaser' ? 32 : p.botRole === 'boss' ? 58 : MELEE_CONFIG.damage;
+      const dmg = Math.round(baseDmg * (p.doubleDamageTimer > 0 ? DOUBLE_DAMAGE_MULT : 1.0));
       const res = applyDamageToPlayer(target, dmg, MELEE_CONFIG.shieldMultiplier);
       if (dist > 0.01) {
         target.vx += (dx / dist) * MELEE_CONFIG.knockback;
@@ -1608,9 +1617,11 @@ export class GameRoom {
         this.hazards
       );
       if (exploded) {
-        const ownerUpg = this.players.get(g.ownerId)?.upgrades;
+        const owner = this.players.get(g.ownerId);
+        const ownerUpg = owner?.upgrades;
+        const ddMult = owner && owner.doubleDamageTimer > 0 ? DOUBLE_DAMAGE_MULT : 1.0;
         const gRadius = Math.round(GRENADE_CONFIG.splashRadius * (ownerUpg?.grenadeRadiusMult ?? 1));
-        const gDamage = Math.round(GRENADE_CONFIG.maxDamage * (ownerUpg?.grenadeDamageMult ?? 1));
+        const gDamage = Math.round(GRENADE_CONFIG.maxDamage * (ownerUpg?.grenadeDamageMult ?? 1) * ddMult);
         this.detonateSplash(
           g.x,
           g.y,
@@ -2050,6 +2061,18 @@ export class GameRoom {
             label: 'SPEED BOOST',
           });
           break;
+        } else if (pickup.type === 'double_damage') {
+          p.doubleDamageTimer = DOUBLE_DAMAGE_DURATION;
+          pickup.active = false;
+          pickup.respawnTimer = PICKUP_RESPAWN.double_damage;
+          this.pendingEvents.push({
+            type: 'pickup',
+            x: pickup.x,
+            y: pickup.y,
+            playerId: p.id,
+            label: '2X DAMAGE',
+          });
+          break;
         } else if (pickup.type === 'ammo') {
           const s0 = p.weapons[0];
           const s1 = p.weapons[1];
@@ -2252,6 +2275,7 @@ export class GameRoom {
     p.dashCooldown = 0;
     p.dashTimer = 0;
     p.speedBoostTimer = 0;
+    p.doubleDamageTimer = 0;
     p.hitFlashTimer = 0;
     this.clearHazardCooldownsForPlayer(p.id);
     if (resetLoadout || !p.isBot) {

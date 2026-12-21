@@ -66,6 +66,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
       { id: 'gr_speed_tr', type: 'speed', x: 826, y: 160 },
       { id: 'gr_ammo_l', type: 'ammo', x: 240, y: 310 },
       { id: 'gr_ammo_r', type: 'ammo', x: 1040, y: 490 },
+      { id: 'gr_dd_top', type: 'double_damage', x: 640, y: 245 },
+      { id: 'gr_dd_center', type: 'double_damage', x: 640, y: 485 },
     ],
     barrels: [
       { id: 'gr_b1', x: 375, y: 215 },
@@ -142,6 +144,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
       { id: 'fs_hp_2', type: 'health', x: 740, y: 400 },
       { id: 'fs_ammo_1', type: 'ammo', x: 240, y: 310 },
       { id: 'fs_ammo_2', type: 'ammo', x: 1040, y: 490 },
+      { id: 'fs_dd_top', type: 'double_damage', x: 640, y: 96 },
+      { id: 'fs_dd_center', type: 'double_damage', x: 640, y: 345 },
     ],
     barrels: [
       { id: 'fs_b1', x: 518, y: 270 },
@@ -219,6 +223,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
       { id: 'co_hp_r', type: 'health', x: 880, y: 150 },
       { id: 'co_ammo_1', type: 'ammo', x: 260, y: 400 },
       { id: 'co_ammo_2', type: 'ammo', x: 1020, y: 400 },
+      { id: 'co_dd_top', type: 'double_damage', x: 640, y: 155 },
+      { id: 'co_dd_center', type: 'double_damage', x: 640, y: 325 },
     ],
     barrels: [
       { id: 'co_b1', x: 475, y: 400 },

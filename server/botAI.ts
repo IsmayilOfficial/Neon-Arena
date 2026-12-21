@@ -354,22 +354,24 @@ export function computeBotInput(
     goalY = bestTarget.y;
   }
 
-  // Seek health or overshield if low and not in CTF carry
-  if (bot.hp < 50 && bot.botRole !== 'chaser' && bot.botRole !== 'boss') {
-    let closestHp: PickupState | null = null;
-    let minD = 320;
+  // Seek health/overshield if low, or contest nearby Double Damage power-up (non-wave bots)
+  if (!bot.botRole) {
+    let bestPickup: PickupState | null = null;
+    let minD = bot.hp < 50 ? 320 : 210;
     for (const p of pickups) {
       if (!p.active) continue;
-      if (p.type !== 'health' && p.type !== 'overshield') continue;
+      const wantsVital = bot.hp < 50 && (p.type === 'health' || p.type === 'overshield');
+      const wantsPower = p.type === 'double_damage' && bot.doubleDamageTimer <= 0.5;
+      if (!wantsVital && !wantsPower) continue;
       const d = Math.hypot(p.x - bot.x, p.y - bot.y);
       if (d < minD) {
         minD = d;
-        closestHp = p;
+        bestPickup = p;
       }
     }
-    if (closestHp) {
-      goalX = closestHp.x;
-      goalY = closestHp.y;
+    if (bestPickup) {
+      goalX = bestPickup.x;
+      goalY = bestPickup.y;
     }
   }
 

@@ -5,6 +5,8 @@ export const CANVAS_HEIGHT = 300;
 export const PLAYER_RADIUS = 10;
 export const BASE_MOVE_SPEED = 148;
 export const SPEED_BOOST_MULT = 1.35;
+export const DOUBLE_DAMAGE_DURATION = 10.0;
+export const DOUBLE_DAMAGE_MULT = 2.0;
 export const MAX_SHIELD = 100;
 export const MAX_OVERSHIELD = 175;
 export const MAX_HP = 100;
@@ -25,7 +27,7 @@ export type GameMode = 'ffa' | 'tdm' | 'ctf' | 'survival';
 export type MapId = 'gridline_relay' | 'foundry_sector' | 'cryo_outpost';
 export type TeamId = 0 | 1 | 2; // 0 = neutral/FFA, 1 = Alpha (Cyan), 2 = Bravo (Crimson)
 export type WeaponId = 'assault_rifle' | 'pistol' | 'shotgun' | 'plasma_launcher' | 'sniper';
-export type PickupType = 'weapon' | 'ammo' | 'health' | 'speed' | 'overshield';
+export type PickupType = 'weapon' | 'ammo' | 'health' | 'speed' | 'overshield' | 'double_damage';
 export type EnemyArchetype = 'chaser' | 'shooter' | 'tank' | 'boss';
 
 export type BossVariant = 'juggernaut' | 'tempest' | 'pyro';
@@ -177,6 +179,7 @@ export interface PlayerState {
   dashCooldown: number;
   dashTimer: number;
   speedBoostTimer: number;
+  doubleDamageTimer: number;
   hitFlashTimer: number;
   kills: number;
   deaths: number;
