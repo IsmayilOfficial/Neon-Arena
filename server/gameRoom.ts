@@ -25,6 +25,7 @@ import {
 } from '../shared/types.ts';
 import type {
   BarrelState,
+  BossVariant,
   EnemyArchetype,
   FlagState,
   GameEvent,
@@ -45,7 +46,7 @@ import type {
 } from '../shared/types.ts';
 import { createWeaponSlot, GRENADE_CONFIG, MELEE_CONFIG, WEAPONS } from '../shared/weapons.ts';
 import { computeBotInput, createBotMemory } from './botAI.ts';
-import type { BotMemory } from './botAI.ts';
+import type { BossAction, BotMemory } from './botAI.ts';
 
 const BOT_NAMES = [
   'VORTEX',
@@ -119,6 +120,15 @@ export class GameRoom {
   wave = 0;
   waveSpawnQueue: EnemyArchetype[] = [];
   waveCooldown = 0;
+  pendingMortars: Array<{
+    bossId: string;
+    team: TeamId;
+    x: number;
+    y: number;
+    radius: number;
+    fuse: number;
+    maxFuse: number;
+  }> = [];
   upgradeChoiceActive = false;
   upgradeTimer = 0;
   upgradeOffers = new Map<string, UpgradeId[]>();
@@ -142,6 +152,7 @@ export class GameRoom {
     this.wave = 0;
     this.waveSpawnQueue = [];
     this.waveCooldown = 0;
+    this.pendingMortars = [];
     this.upgradeChoiceActive = false;
     this.upgradeTimer = 0;
     this.upgradeOffers.clear();
@@ -463,6 +474,47 @@ export class GameRoom {
     }
   }
 
+  private getBossSpec(wave: number): {
+    variant: BossVariant;
+    tier: number;
+    name: string;
+    hp: number;
+    shield: number;
+    primaryWeapon: WeaponId;
+  } {
+    const tier = Math.max(1, Math.floor(wave / 5));
+    const idx = (tier - 1) % 3;
+    const variant: BossVariant = idx === 0 ? 'juggernaut' : idx === 1 ? 'tempest' : 'pyro';
+    if (variant === 'tempest') {
+      return {
+        variant,
+        tier,
+        name: `TEMPEST VALKYRIE MK-${tier}`,
+        hp: 420 + (tier - 1) * 130,
+        shield: 320 + (tier - 1) * 90,
+        primaryWeapon: 'sniper',
+      };
+    }
+    if (variant === 'pyro') {
+      return {
+        variant,
+        tier,
+        name: `VULCAN PYRO MK-${tier}`,
+        hp: 520 + (tier - 1) * 150,
+        shield: 240 + (tier - 1) * 75,
+        primaryWeapon: 'plasma_launcher',
+      };
+    }
+    return {
+      variant: 'juggernaut',
+      tier,
+      name: `OVERLORD JUGGERNAUT MK-${tier}`,
+      hp: 480 + (tier - 1) * 140,
+      shield: 260 + (tier - 1) * 80,
+      primaryWeapon: 'assault_rifle',
+    };
+  }
+
   private startNextWave(): void {
     this.wave += 1;
     const isBossWave = this.wave % 5 === 0;
@@ -479,31 +531,47 @@ export class GameRoom {
 
     this.waveSpawnQueue = queue;
     this.waveCooldown = 1.5;
-    this.pendingEvents.push({ type: 'wave', wave: this.wave, boss: isBossWave });
+    if (isBossWave) {
+      const spec = this.getBossSpec(this.wave);
+      this.pendingEvents.push({
+        type: 'wave',
+        wave: this.wave,
+        boss: true,
+        bossName: spec.name,
+        bossVariant: spec.variant,
+      });
+    } else {
+      this.pendingEvents.push({ type: 'wave', wave: this.wave, boss: false });
+    }
   }
 
   private spawnSurvivalEnemy(role: EnemyArchetype): void {
     const botId = `wave_${this.wave}_${this.nextBotIdx++}`;
     const spawn = this.pickSpawn(2);
-    const hp = role === 'chaser' ? 55 : role === 'shooter' ? 85 : role === 'tank' ? 180 : 460;
-    const shield = getDefaultMaxShield(true, role);
-    const weaponPrimary: WeaponId =
-      role === 'chaser'
-        ? 'pistol'
-        : role === 'shooter'
-        ? 'assault_rifle'
-        : role === 'tank'
-        ? 'plasma_launcher'
-        : 'assault_rifle';
+    const bossSpec = role === 'boss' ? this.getBossSpec(this.wave) : null;
+    const hp = bossSpec
+      ? bossSpec.hp
+      : role === 'chaser'
+      ? 55
+      : role === 'shooter'
+      ? 85
+      : 180;
+    const shield = bossSpec ? bossSpec.shield : getDefaultMaxShield(true, role);
+    const weaponPrimary: WeaponId = bossSpec
+      ? bossSpec.primaryWeapon
+      : role === 'chaser'
+      ? 'pistol'
+      : role === 'shooter'
+      ? 'assault_rifle'
+      : 'plasma_launcher';
 
-    const name =
-      role === 'boss'
-        ? `OVERLORD MK-${this.wave / 5}`
-        : role === 'tank'
-        ? 'IRONCLAD'
-        : role === 'shooter'
-        ? 'RAIDER'
-        : 'STALKER';
+    const name = bossSpec
+      ? bossSpec.name
+      : role === 'tank'
+      ? 'IRONCLAD'
+      : role === 'shooter'
+      ? 'RAIDER'
+      : 'STALKER';
 
     const bot: PlayerState = {
       id: botId,
@@ -547,6 +615,8 @@ export class GameRoom {
       connected: true,
       lastProcessedSeq: 0,
       upgrades: createDefaultUpgrades(),
+      bossVariant: bossSpec?.variant,
+      bossEnraged: bossSpec ? false : undefined,
       bossPhase: role === 'boss' ? 'idle' : undefined,
       bossPhaseTimer: role === 'boss' ? 1.5 : undefined,
     };
@@ -622,7 +692,7 @@ export class GameRoom {
         }
 
         let input: InputFrame;
-        let bossRadial = false;
+        let bossActions: BossAction[] | undefined;
 
         if (p.isBot) {
           const mem = this.botMemories.get(p.id) ?? createBotMemory();
@@ -639,7 +709,7 @@ export class GameRoom {
             dt
           );
           input = ai.input;
-          bossRadial = Boolean(ai.bossRadialFire);
+          bossActions = ai.bossActions;
         } else {
           const q = this.inputQueues.get(p.id);
           if (q && q.length > 0) {
@@ -690,8 +760,10 @@ export class GameRoom {
           this.hazards
         );
 
-        if (bossRadial) {
-          this.fireBossRadialBarrage(p);
+        if (bossActions && bossActions.length > 0) {
+          for (const action of bossActions) {
+            this.executeBossAction(p, action);
+          }
         }
 
         this.processPlayerActions(p, input);
@@ -699,6 +771,8 @@ export class GameRoom {
 
       this.stepProjectiles(dt);
       this.stepGrenades(dt);
+      this.stepBossMortars(dt);
+      this.stepBossEnrageChecks();
       this.stepPickups(dt);
       this.stepFlags(dt);
       this.checkWinConditions();
@@ -775,6 +849,7 @@ export class GameRoom {
   private beginUpgradePhase(): void {
     this.projectiles = [];
     this.grenades = [];
+    this.pendingMortars = [];
     this.upgradeOffers.clear();
 
     const pool = SURVIVAL_UPGRADES.map((u) => u.id);
@@ -1000,9 +1075,37 @@ export class GameRoom {
     });
   }
 
+  private executeBossAction(boss: PlayerState, action: BossAction): void {
+    if (action === 'radial') {
+      this.fireBossRadialBarrage(boss);
+    } else if (action === 'slam') {
+      const enraged = Boolean(boss.bossEnraged);
+      const radius = enraged ? 128 : 108;
+      const dmg = enraged ? 52 : 40;
+      const color = boss.bossVariant === 'pyro' ? '#f97316' : boss.bossVariant === 'tempest' ? '#a78bfa' : '#f43f5e';
+      this.pendingEvents.push({ type: 'boss_slam', x: boss.x, y: boss.y, radius, color });
+      this.detonateSplash(boss.x, boss.y, radius, dmg, 1.25, 290, boss.id, boss.team, 'SHOCKWAVE', color);
+    } else if (action === 'volley') {
+      this.fireBossRailVolley(boss);
+    } else if (action === 'spiral') {
+      this.fireBossSpiralTick(boss);
+    } else if (action === 'mortar_lock') {
+      this.queueBossMortars(boss);
+    } else if (action === 'cone') {
+      this.fireBossFlameCone(boss);
+    }
+  }
+
   private fireBossRadialBarrage(boss: PlayerState): void {
-    const orbs = 8;
-    const speed = 190;
+    const enraged = Boolean(boss.bossEnraged);
+    const orbs = enraged ? 12 : 8;
+    const speed = enraged ? 215 : 190;
+    const color =
+      boss.bossVariant === 'pyro'
+        ? '#f97316'
+        : boss.bossVariant === 'tempest'
+        ? '#a78bfa'
+        : '#f43f5e';
     for (let i = 0; i < orbs; i++) {
       const angle = boss.aimAngle + (Math.PI * 2 * i) / orbs;
       this.projectiles.push({
@@ -1016,13 +1119,13 @@ export class GameRoom {
         prevY: boss.y,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed,
-        damage: 34,
+        damage: enraged ? 38 : 34,
         shieldMultiplier: 1.3,
         splashRadius: 38,
         knockback: 140,
-        distanceLeft: 380,
+        distanceLeft: 400,
         radius: 5,
-        color: '#f43f5e',
+        color,
       });
     }
     this.pendingEvents.push({
@@ -1033,6 +1136,199 @@ export class GameRoom {
       weaponId: 'plasma_launcher',
       ownerId: boss.id,
     });
+  }
+
+  private fireBossRailVolley(boss: PlayerState): void {
+    const enraged = Boolean(boss.bossEnraged);
+    const count = enraged ? 5 : 3;
+    const spread = 0.135;
+    const baseAngle = boss.bossChargeAngle ?? boss.aimAngle;
+    const speed = enraged ? 620 : 540;
+    for (let i = 0; i < count; i++) {
+      const offset = (i - (count - 1) / 2) * spread;
+      const angle = baseAngle + offset;
+      this.projectiles.push({
+        id: this.nextProjId++,
+        ownerId: boss.id,
+        team: boss.team,
+        weaponId: 'sniper',
+        x: boss.x + Math.cos(angle) * 16,
+        y: boss.y + Math.sin(angle) * 16,
+        prevX: boss.x,
+        prevY: boss.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        damage: enraged ? 34 : 28,
+        shieldMultiplier: 1.45,
+        splashRadius: 0,
+        knockback: 110,
+        distanceLeft: 560,
+        radius: 3.5,
+        color: '#22d3ee',
+      });
+    }
+    this.pendingEvents.push({
+      type: 'shot',
+      x: boss.x,
+      y: boss.y,
+      angle: baseAngle,
+      weaponId: 'sniper',
+      ownerId: boss.id,
+    });
+  }
+
+  private fireBossSpiralTick(boss: PlayerState): void {
+    const enraged = Boolean(boss.bossEnraged);
+    const arms = enraged ? 3 : 2;
+    const baseAngle = boss.bossSpiralAngle ?? boss.aimAngle;
+    const speed = enraged ? 235 : 205;
+    for (let i = 0; i < arms; i++) {
+      const angle = baseAngle + (Math.PI * 2 * i) / arms;
+      this.projectiles.push({
+        id: this.nextProjId++,
+        ownerId: boss.id,
+        team: boss.team,
+        weaponId: 'plasma_launcher',
+        x: boss.x + Math.cos(angle) * 14,
+        y: boss.y + Math.sin(angle) * 14,
+        prevX: boss.x,
+        prevY: boss.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        damage: 20,
+        shieldMultiplier: 1.15,
+        splashRadius: 0,
+        knockback: 45,
+        distanceLeft: 390,
+        radius: 4,
+        color: '#c084fc',
+      });
+    }
+  }
+
+  private fireBossFlameCone(boss: PlayerState): void {
+    const enraged = Boolean(boss.bossEnraged);
+    const pellets = enraged ? 4 : 3;
+    const spread = 0.24;
+    const speed = 260;
+    for (let i = 0; i < pellets; i++) {
+      const offset = ((i - (pellets - 1) / 2) / Math.max(1, pellets - 1)) * spread;
+      const angle = boss.aimAngle + offset;
+      this.projectiles.push({
+        id: this.nextProjId++,
+        ownerId: boss.id,
+        team: boss.team,
+        weaponId: 'shotgun',
+        x: boss.x + Math.cos(angle) * 15,
+        y: boss.y + Math.sin(angle) * 15,
+        prevX: boss.x,
+        prevY: boss.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        damage: enraged ? 16 : 13,
+        shieldMultiplier: 1.0,
+        splashRadius: 0,
+        knockback: 35,
+        distanceLeft: 235,
+        radius: 4.5,
+        color: '#fb923c',
+      });
+    }
+  }
+
+  private queueBossMortars(boss: PlayerState): void {
+    const enraged = Boolean(boss.bossEnraged);
+    const count = enraged ? 5 : 3;
+    const maxFuse = enraged ? 1.1 : 1.25;
+    const radius = enraged ? 60 : 52;
+    const targets = Array.from(this.players.values()).filter((p) => !p.isBot && p.alive);
+    const margin = 48;
+
+    for (let i = 0; i < count; i++) {
+      const anchor = targets.length > 0 ? targets[i % targets.length] : boss;
+      const scatterAngle = Math.random() * Math.PI * 2;
+      const scatterDist = i === 0 ? 12 : 34 + Math.random() * 58;
+      const tx = Math.max(margin, Math.min(this.map.width - margin, anchor.x + Math.cos(scatterAngle) * scatterDist));
+      const ty = Math.max(margin, Math.min(this.map.height - margin, anchor.y + Math.sin(scatterAngle) * scatterDist));
+      this.pendingMortars.push({
+        bossId: boss.id,
+        team: boss.team,
+        x: tx,
+        y: ty,
+        radius,
+        fuse: maxFuse + i * 0.08,
+        maxFuse: maxFuse + i * 0.08,
+      });
+    }
+  }
+
+  private stepBossMortars(dt: number): void {
+    const active: typeof this.pendingMortars = [];
+    const byBoss = new Map<string, Array<{ x: number; y: number; radius: number; progress: number }>>();
+
+    for (const m of this.pendingMortars) {
+      const boss = this.players.get(m.bossId);
+      if (!boss || !boss.alive) continue;
+      m.fuse -= dt;
+      if (m.fuse <= 0) {
+        this.detonateSplash(
+          m.x,
+          m.y,
+          m.radius,
+          boss.bossEnraged ? 46 : 38,
+          1.2,
+          210,
+          m.bossId,
+          m.team,
+          'MORTAR',
+          '#fb923c'
+        );
+      } else {
+        active.push(m);
+        const list = byBoss.get(m.bossId) ?? [];
+        list.push({
+          x: Math.round(m.x),
+          y: Math.round(m.y),
+          radius: m.radius,
+          progress: Math.max(0, Math.min(1, 1 - m.fuse / m.maxFuse)),
+        });
+        byBoss.set(m.bossId, list);
+      }
+    }
+    this.pendingMortars = active;
+
+    for (const p of this.players.values()) {
+      if (p.botRole !== 'boss') continue;
+      const list = byBoss.get(p.id);
+      p.bossTargetPoints = list && list.length > 0 ? list : undefined;
+    }
+  }
+
+  private stepBossEnrageChecks(): void {
+    for (const p of this.players.values()) {
+      if (p.botRole !== 'boss' || !p.alive || p.bossEnraged) continue;
+      if (p.hp <= p.maxHp * 0.5) {
+        p.bossEnraged = true;
+        p.shield = Math.min(p.maxShield, p.shield + Math.round(p.maxShield * 0.22));
+        const variant = p.bossVariant ?? 'juggernaut';
+        const color = variant === 'pyro' ? '#f97316' : variant === 'tempest' ? '#c084fc' : '#f43f5e';
+        this.pendingEvents.push({
+          type: 'boss_enrage',
+          bossId: p.id,
+          name: p.name,
+          variant,
+          x: p.x,
+          y: p.y,
+        });
+        this.pendingEvents.push({
+          type: 'boss_slam',
+          x: p.x,
+          y: p.y,
+          radius: 96,
+          color,
+        });
+      }
+    }
   }
 
   private performMelee(p: PlayerState): void {
@@ -1600,7 +1896,8 @@ export class GameRoom {
 
     if (killer && !isSelfKill) {
       killer.kills += 1;
-      killer.score += victim.botRole === 'boss' ? 500 : 100;
+      const bossBonus = 500 + Math.max(0, Math.floor(this.wave / 5) - 1) * 150;
+      killer.score += victim.botRole === 'boss' ? bossBonus : 100;
       if (this.config.mode === 'tdm') {
         if (killer.team === 1) this.teamScores.alpha += 1;
         else if (killer.team === 2) this.teamScores.bravo += 1;
@@ -2024,6 +2321,7 @@ export class GameRoom {
       players: Array.from(this.players.values()).map((p) => ({
         ...p,
         upgrades: { ...p.upgrades },
+        bossTargetPoints: p.bossTargetPoints ? p.bossTargetPoints.map((pt) => ({ ...pt })) : undefined,
         weapons: [
           { ...p.weapons[0] },
           { ...p.weapons[1] },

@@ -123,6 +123,8 @@ class NeonArenaApp {
   private records: PersonalRecords = { bestWave: 0, bestKills: 0, bestAccuracy: 0 };
   private recordedMatchEnd = false;
   private matchRecordBroken = { wave: false, kills: false, accuracy: false };
+  private bossGhostHp = 100;
+  private lastBossId: string | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -418,7 +420,7 @@ class NeonArenaApp {
           </div>
 
           <!-- BOSS BAR (SURVIVAL) -->
-          <div id="boss-bar" class="hidden pointer-events-none z-10 absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 w-60 sm:w-72 px-3 py-1.5 rounded-md hud-panel border border-rose-500/60">
+          <div id="boss-bar" class="hidden pointer-events-none z-10 absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 w-[268px] sm:w-[340px] px-3 py-2 rounded-md hud-panel border border-rose-500/60 transition-colors">
           </div>
 
           <!-- BOTTOM LEFT: SHIELD / HEALTH / GRENADES -->
@@ -1109,6 +1111,10 @@ class NeonArenaApp {
         this.audio.playFlagEvent(ev.action === 'captured');
       } else if (ev.type === 'wave') {
         this.audio.playWaveAlert(ev.boss);
+      } else if (ev.type === 'boss_enrage') {
+        this.audio.playBossEnrage();
+      } else if (ev.type === 'boss_slam') {
+        this.audio.playBossSlam();
       } else if (ev.type === 'killstreak' && ev.playerId === this.localPlayerId) {
         this.audio.playKillstreak(ev.tier);
       } else if (ev.type === 'dash') {
@@ -1374,27 +1380,89 @@ class NeonArenaApp {
       );
     }
 
-    // Boss bar
+    // Boss bar (epic mini-boss bar with variant styling, phase badge, 50% threshold notch & ghost damage trail)
     const boss = players.find((p) => p.botRole === 'boss' && p.alive);
     if (boss) {
       this.bossBarEl.classList.remove('hidden');
-      const hpPct = Math.round((boss.hp / boss.maxHp) * 100);
-      const shPct = boss.maxShield > 0 ? Math.round((boss.shield / boss.maxShield) * 100) : 0;
+      const hpPct = Math.max(0, Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)));
+      const shPct = boss.maxShield > 0 ? Math.max(0, Math.min(100, Math.round((boss.shield / boss.maxShield) * 100))) : 0;
+
+      if (this.lastBossId !== boss.id) {
+        this.lastBossId = boss.id;
+        this.bossGhostHp = hpPct;
+      } else if (hpPct < this.bossGhostHp) {
+        this.bossGhostHp = Math.max(hpPct, this.bossGhostHp - this.lastRenderDt * 32);
+      } else {
+        this.bossGhostHp = hpPct;
+      }
+      const ghostPct = Math.round(this.bossGhostHp);
+      const variant = boss.bossVariant ?? 'juggernaut';
+      const enraged = Boolean(boss.bossEnraged);
+
+      const borderClass = enraged
+        ? 'border-amber-400/90 shadow-[0_0_18px_rgba(245,158,11,0.35)]'
+        : variant === 'tempest'
+        ? 'border-violet-400/75 shadow-[0_0_14px_rgba(167,139,250,0.25)]'
+        : variant === 'pyro'
+        ? 'border-orange-400/75 shadow-[0_0_14px_rgba(249,115,22,0.25)]'
+        : 'border-rose-500/75 shadow-[0_0_14px_rgba(244,63,94,0.25)]';
+      this.bossBarEl.className = `pointer-events-none z-10 absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 w-[268px] sm:w-[340px] px-3 py-2 rounded-md hud-panel border ${borderClass}`;
+
+      const hpBarColor = enraged
+        ? 'bg-gradient-to-r from-red-600 via-orange-500 to-amber-400'
+        : variant === 'tempest'
+        ? 'bg-gradient-to-r from-violet-600 to-fuchsia-400'
+        : variant === 'pyro'
+        ? 'bg-gradient-to-r from-orange-600 to-amber-400'
+        : 'bg-gradient-to-r from-rose-700 to-rose-400';
+
+      const titleColor =
+        variant === 'tempest'
+          ? 'text-violet-300'
+          : variant === 'pyro'
+          ? 'text-orange-300'
+          : 'text-amber-300';
+
+      const phaseLabel =
+        boss.bossPhase === 'charge_windup' || boss.bossPhase === 'charging'
+          ? 'CHARGE'
+          : boss.bossPhase === 'slam_windup'
+          ? 'SHOCKWAVE'
+          : boss.bossPhase === 'volley_windup'
+          ? 'RAIL VOLLEY'
+          : boss.bossPhase === 'spiral'
+          ? 'SPIRAL'
+          : boss.bossPhase === 'mortar_windup'
+          ? 'MORTAR'
+          : boss.bossPhase === 'cone_windup' || boss.bossPhase === 'cone_fire'
+          ? 'FLAME CONE'
+          : boss.bossPhase === 'barrage_windup'
+          ? 'NOVA'
+          : enraged
+          ? 'PHASE 2'
+          : 'PHASE 1';
+
       this.setCachedHtml(
         'boss',
         this.bossBarEl,
-        `<div class="flex justify-between items-center text-[10px] font-mono-tabular mb-1">
-          <span class="font-display font-bold tracking-wide text-amber-300">★ ${this.escapeHtml(boss.name)}</span>
-          <span class="text-slate-300"><span class="text-cyan-300">${Math.ceil(boss.shield)}</span> / <span class="text-rose-400">${Math.ceil(boss.hp)}</span></span>
+        `<div class="flex justify-between items-center gap-2 text-[10px] font-mono-tabular mb-1">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="font-display font-bold tracking-wide ${titleColor} truncate">★ ${this.escapeHtml(boss.name)}</span>
+            <span class="px-1 py-0.2 rounded text-[8px] font-bold tracking-wider ${enraged ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60' : 'bg-slate-800 text-slate-300 border border-slate-600/60'}">${enraged ? 'ENRAGED · ' : ''}${phaseLabel}</span>
+          </div>
+          <span class="text-slate-300 shrink-0"><span class="text-cyan-300">${Math.ceil(boss.shield)}</span> / <span class="text-rose-300">${Math.ceil(boss.hp)}</span></span>
         </div>
-        <div class="w-full h-1.5 bg-slate-800/90 rounded-sm overflow-hidden mb-1">
+        <div class="w-full h-1.5 bg-slate-900/90 rounded-sm overflow-hidden mb-1">
           <div class="h-full bg-cyan-400 transition-[width] duration-75" style="width:${shPct}%"></div>
         </div>
-        <div class="w-full h-2 bg-slate-800/90 rounded-sm overflow-hidden hud-bar-ticks">
-          <div class="h-full bg-rose-500 transition-[width] duration-75" style="width:${hpPct}%"></div>
+        <div class="relative w-full h-2.5 bg-slate-900/90 rounded-sm overflow-hidden hud-bar-ticks">
+          <div class="absolute inset-y-0 left-0 bg-amber-200/70 transition-[width] duration-150" style="width:${ghostPct}%"></div>
+          <div class="absolute inset-y-0 left-0 ${hpBarColor} transition-[width] duration-75" style="width:${hpPct}%"></div>
+          <div class="absolute inset-y-0 left-1/2 w-[1.5px] bg-slate-100/80" title="Phase 2 threshold"></div>
         </div>`
       );
     } else {
+      this.lastBossId = null;
       this.bossBarEl.classList.add('hidden');
     }
 

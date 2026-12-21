@@ -831,10 +831,34 @@ export class ArenaRenderer {
         const teamLabel = ev.team === 1 ? 'ALPHA' : 'BRAVO';
         this.showBanner(`${ev.actorName} ${ev.action.toUpperCase()} ${teamLabel} FLAG`, 2.2);
       } else if (ev.type === 'wave') {
-        this.showBanner(
-          ev.boss ? `WAVE ${ev.wave} — OVERLORD BOSS INBOUND` : `WAVE ${ev.wave}`,
-          2.6
-        );
+        const label = ev.boss
+          ? `WAVE ${ev.wave} — ${ev.bossName ?? 'MINI-BOSS INBOUND'}`
+          : `WAVE ${ev.wave}`;
+        this.showBanner(label, ev.boss ? 3.2 : 2.6);
+        if (ev.boss) this.addShake(0.22);
+      } else if (ev.type === 'boss_enrage') {
+        this.showBanner(`${ev.name} — ENRAGED!`, 2.8);
+        this.addShake(0.32);
+        this.shockwaves.push({
+          x: ev.x,
+          y: ev.y,
+          radius: 12,
+          maxRadius: 110,
+          life: 0.45,
+          maxLife: 0.45,
+          color: ev.variant === 'pyro' ? '#f97316' : ev.variant === 'tempest' ? '#c084fc' : '#f43f5e',
+        });
+      } else if (ev.type === 'boss_slam') {
+        this.addShake(0.3);
+        this.shockwaves.push({
+          x: ev.x,
+          y: ev.y,
+          radius: 10,
+          maxRadius: ev.radius,
+          life: 0.42,
+          maxLife: 0.42,
+          color: ev.color,
+        });
       } else if (ev.type === 'killstreak') {
         if (ev.playerId === localPlayerId) {
           this.streakBanner = {
@@ -2216,23 +2240,156 @@ export class ArenaRenderer {
     const ctx = this.ctx;
     for (const p of players) {
       if (!p.alive || p.botRole !== 'boss') continue;
-      if (p.bossPhase === 'charge_windup') {
-        const a = p.bossChargeAngle ?? p.aimAngle;
-        ctx.strokeStyle = Math.floor(nowSec * 16) % 2 === 0 ? '#f43f5e' : '#fbbf24';
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([5, 4]);
+      const variant = p.bossVariant ?? 'juggernaut';
+      const enraged = Boolean(p.bossEnraged);
+
+      // Enraged phase-2 pulsing floor aura
+      if (enraged) {
+        const auraR = 21 + Math.sin(nowSec * 14) * 3.5;
+        ctx.save();
+        ctx.strokeStyle =
+          variant === 'pyro'
+            ? 'rgba(249, 115, 22, 0.72)'
+            : variant === 'tempest'
+            ? 'rgba(192, 132, 252, 0.72)'
+            : 'rgba(244, 63, 94, 0.75)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
         ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x + Math.cos(a) * 210, p.y + Math.sin(a) * 210);
+        ctx.arc(p.x, p.y, auraR, nowSec * 2.5, nowSec * 2.5 + Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      // Mortar ground impact telegraphs (synced accurately from server)
+      if (p.bossTargetPoints && p.bossTargetPoints.length > 0) {
+        ctx.save();
+        for (const pt of p.bossTargetPoints) {
+          const outerR = pt.radius;
+          const innerR = Math.max(2, outerR * (1 - pt.progress));
+          const blink = Math.floor(nowSec * (pt.progress > 0.7 ? 20 : 10)) % 2 === 0;
+          ctx.fillStyle = `rgba(249, 115, 22, ${0.12 + pt.progress * 0.22})`;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, outerR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = blink ? '#fde047' : '#f97316';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, outerR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, innerR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(pt.x - 5, pt.y);
+          ctx.lineTo(pt.x + 5, pt.y);
+          ctx.moveTo(pt.x, pt.y - 5);
+          ctx.lineTo(pt.x, pt.y + 5);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      if (p.bossPhase === 'charge_windup') {
+        const a = p.bossChargeAngle ?? p.aimAngle;
+        const len = 215;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(a);
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+        ctx.fillRect(0, -14, len, 28);
+        ctx.strokeStyle = Math.floor(nowSec * 16) % 2 === 0 ? '#f43f5e' : '#fbbf24';
+        ctx.lineWidth = 1.7;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, -14);
+        ctx.lineTo(len, -14);
+        ctx.moveTo(0, 14);
+        ctx.lineTo(len, 14);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Moving chevrons indicating charge direction
+        const shift = (nowSec * 120) % 28;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.6;
+        for (let cx = 24 + shift; cx < len - 12; cx += 28) {
+          ctx.beginPath();
+          ctx.moveTo(cx - 5, -6);
+          ctx.lineTo(cx + 3, 0);
+          ctx.lineTo(cx - 5, 6);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (p.bossPhase === 'slam_windup') {
+        const slamR = enraged ? 128 : 108;
+        const blink = Math.floor(nowSec * 18) % 2 === 0;
+        ctx.save();
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.12)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, slamR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = blink ? '#fde047' : '#f43f5e';
+        ctx.lineWidth = 2.1;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, slamR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const pulseR = 24 + ((nowSec * 180) % (slamR - 24));
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, pulseR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
       } else if (p.bossPhase === 'barrage_windup') {
-        const pulse = 18 + Math.sin(nowSec * 20) * 6;
-        ctx.strokeStyle = '#a78bfa';
-        ctx.lineWidth = 2;
+        const pulse = 20 + Math.sin(nowSec * 20) * 6;
+        ctx.strokeStyle = variant === 'pyro' ? '#fb923c' : '#a78bfa';
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.arc(p.x, p.y, pulse, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (p.bossPhase === 'volley_windup') {
+        const baseA = p.bossChargeAngle ?? p.aimAngle;
+        const count = enraged ? 5 : 3;
+        const spread = 0.135;
+        ctx.save();
+        ctx.strokeStyle = Math.floor(nowSec * 22) % 2 === 0 ? '#22d3ee' : '#f472b6';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([6, 4]);
+        for (let i = 0; i < count; i++) {
+          const offset = (i - (count - 1) / 2) * spread;
+          const a = baseA + offset;
+          ctx.beginPath();
+          ctx.moveTo(p.x + Math.cos(a) * 14, p.y + Math.sin(a) * 14);
+          ctx.lineTo(p.x + Math.cos(a) * 320, p.y + Math.sin(a) * 320);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.restore();
+      } else if (p.bossPhase === 'cone_windup' || p.bossPhase === 'cone_fire') {
+        const a = p.bossPhase === 'cone_fire' ? p.aimAngle : p.bossChargeAngle ?? p.aimAngle;
+        const halfSpread = enraged ? 0.56 : 0.44;
+        const range = 185;
+        ctx.save();
+        ctx.fillStyle = p.bossPhase === 'cone_fire' ? 'rgba(249, 115, 22, 0.22)' : 'rgba(251, 146, 60, 0.14)';
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.arc(p.x, p.y, range, a - halfSpread, a + halfSpread);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = Math.floor(nowSec * 16) % 2 === 0 ? '#fde047' : '#f97316';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
       }
     }
   }
@@ -2309,14 +2466,38 @@ export class ArenaRenderer {
     }
 
     if (p.botRole === 'boss') {
+      if (p.bossVariant === 'tempest') {
+        return {
+          primary: '#5b21b6',
+          secondary: '#22d3ee',
+          highlight: '#e9d5ff',
+          dark: '#1e1038',
+          visor: '#67e8f9',
+          ringColor: p.bossEnraged ? '#f472b6' : '#a78bfa',
+          glowRgba: p.bossEnraged ? 'rgba(244, 114, 182, 0.30)' : 'rgba(167, 139, 250, 0.24)',
+          roleKind: 'boss',
+        };
+      }
+      if (p.bossVariant === 'pyro') {
+        return {
+          primary: '#c2410c',
+          secondary: '#fb923c',
+          highlight: '#fed7aa',
+          dark: '#3b1106',
+          visor: '#fef08a',
+          ringColor: p.bossEnraged ? '#ef4444' : '#fb923c',
+          glowRgba: p.bossEnraged ? 'rgba(239, 68, 68, 0.30)' : 'rgba(251, 146, 60, 0.24)',
+          roleKind: 'boss',
+        };
+      }
       return {
         primary: '#be123c',
         secondary: '#f43f5e',
         highlight: '#fda4af',
         dark: '#310a15',
         visor: '#fef08a',
-        ringColor: '#f43f5e',
-        glowRgba: 'rgba(244, 63, 94, 0.22)',
+        ringColor: p.bossEnraged ? '#fbbf24' : '#f43f5e',
+        glowRgba: p.bossEnraged ? 'rgba(251, 191, 36, 0.28)' : 'rgba(244, 63, 94, 0.22)',
         roleKind: 'boss',
       };
     }
@@ -2664,7 +2845,8 @@ export class ArenaRenderer {
       ctx.closePath();
       ctx.fill();
     } else if (palette.roleKind === 'boss') {
-      // Overlord Dreadnought Mech: contoured armored hull, shoulder cannon pods & reactor core
+      const variant = p.bossVariant ?? 'juggernaut';
+      // Contoured armored hull
       ctx.fillStyle = flash ? '#ffffff' : palette.dark;
       ctx.beginPath();
       ctx.roundRect(-6.5, -10.5, 13, 21, 3.5);
@@ -2674,27 +2856,68 @@ export class ArenaRenderer {
       ctx.roundRect(-5.2, -9.2, 10.4, 18.4, 3);
       ctx.fill();
 
-      // Armored shoulder weapon pods
+      // Variant-specific shoulder pods / wings
       ctx.fillStyle = flash ? '#ffffff' : '#1e293b';
-      ctx.beginPath();
-      ctx.roundRect(-3.5, -11.5, 9.5, 4.2, 1.5);
-      ctx.roundRect(-3.5, 7.3, 9.5, 4.2, 1.5);
-      ctx.fill();
+      if (variant === 'tempest') {
+        // Swept rail-wings
+        ctx.beginPath();
+        ctx.moveTo(-4, -9.5);
+        ctx.lineTo(-9, -13.5);
+        ctx.lineTo(5, -11.5);
+        ctx.lineTo(6.5, -8);
+        ctx.closePath();
+        ctx.moveTo(-4, 9.5);
+        ctx.lineTo(-9, 13.5);
+        ctx.lineTo(5, 11.5);
+        ctx.lineTo(6.5, 8);
+        ctx.closePath();
+        ctx.fill();
+      } else if (variant === 'pyro') {
+        // Twin siege mortar drums
+        ctx.beginPath();
+        ctx.arc(-1.5, -10, 4.2, 0, Math.PI * 2);
+        ctx.arc(-1.5, 10, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Juggernaut armored shoulder cannon pods
+        ctx.beginPath();
+        ctx.roundRect(-3.5, -11.5, 9.5, 4.2, 1.5);
+        ctx.roundRect(-3.5, 7.3, 9.5, 4.2, 1.5);
+        ctx.fill();
+      }
+
       const podColor =
-        p.bossPhase === 'barrage_windup'
+        p.bossPhase === 'barrage_windup' || p.bossPhase === 'spiral'
           ? '#c084fc'
-          : p.bossPhase === 'charge_windup' || p.bossPhase === 'charging'
+          : p.bossPhase === 'charge_windup' || p.bossPhase === 'charging' || p.bossPhase === 'slam_windup'
           ? '#fde047'
+          : p.bossPhase === 'volley_windup'
+          ? '#22d3ee'
+          : p.bossPhase === 'mortar_windup' || p.bossPhase === 'cone_windup' || p.bossPhase === 'cone_fire'
+          ? '#fb923c'
           : palette.secondary;
       ctx.fillStyle = flash ? '#ffffff' : podColor;
-      ctx.fillRect(4.5, -10.4, 2.8, 2);
-      ctx.fillRect(4.5, 8.4, 2.8, 2);
+      if (variant === 'pyro') {
+        ctx.beginPath();
+        ctx.arc(-1.5, -10, 1.9, 0, Math.PI * 2);
+        ctx.arc(-1.5, 10, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(4.5, -10.4, 2.8, 2);
+        ctx.fillRect(4.5, 8.4, 2.8, 2);
+      }
 
       // Glowing reactor core
-      const corePulse = Math.floor(nowSec * 10) % 2 === 0;
-      ctx.fillStyle = flash ? '#ffffff' : corePulse ? '#fde047' : '#f43f5e';
+      const corePulse = Math.floor(nowSec * (p.bossEnraged ? 18 : 10)) % 2 === 0;
+      ctx.fillStyle = flash
+        ? '#ffffff'
+        : corePulse
+        ? '#fde047'
+        : p.bossEnraged
+        ? '#ef4444'
+        : palette.secondary;
       ctx.beginPath();
-      ctx.arc(-2.5, 0, 2.2, 0, Math.PI * 2);
+      ctx.arc(-2.5, 0, p.bossEnraged ? 2.7 : 2.2, 0, Math.PI * 2);
       ctx.fill();
 
       this.drawWeaponInHands(p, palette, flash, stride, vis.recoilKick);

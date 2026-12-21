@@ -455,6 +455,23 @@ export class RetroAudio {
     });
   }
 
+  playBossEnrage(): void {
+    if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    this.tone('sawtooth', 95, 290, 0.42, 0.18, t);
+    this.tone('square', 142, 430, 0.36, 0.09, t + 0.08);
+    this.tone('sine', 70, 52, 0.55, 0.22, t + 0.05);
+    this.noiseBurst(0.28, 900, 0.16, t + 0.12, 'bandpass');
+  }
+
+  playBossSlam(): void {
+    if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    this.tone('sine', 120, 32, 0.36, 0.32, t);
+    this.tone('triangle', 220, 48, 0.24, 0.18, t);
+    this.noiseBurst(0.26, 650, 0.22, t, 'lowpass');
+  }
+
   private tone(
     type: OscillatorType,
     freqStart: number,

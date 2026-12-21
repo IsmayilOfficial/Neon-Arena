@@ -35,6 +35,14 @@ export function createBotMemory(): BotMemory {
   };
 }
 
+export type BossAction =
+  | 'radial'
+  | 'slam'
+  | 'volley'
+  | 'spiral'
+  | 'mortar_lock'
+  | 'cone';
+
 /**
  * Generates deterministic-style tactical inputs for AI bots and Survival wave enemies.
  * Includes obstacle avoidance, strafing, CTF objective awareness, and readable Boss phases.
@@ -49,9 +57,9 @@ export function computeBotInput(
   map: MapDefinition,
   grid: SpatialGrid,
   dt: number
-): { input: InputFrame; bossRadialFire?: boolean } {
+): { input: InputFrame; bossActions?: BossAction[] } {
   mem.seq += 1;
-  let bossRadialFire = false;
+  const bossActions: BossAction[] = [];
 
   if (!bot.alive) {
     return {
@@ -112,100 +120,204 @@ export function computeBotInput(
     }
   }
 
-  // Boss readable 3-phase state machine
+  // Mini-Boss readable multi-phase state machines (3 rotating variants + Phase 2 enrage)
   if (bot.botRole === 'boss' && bestTarget) {
     const dx = bestTarget.x - bot.x;
     const dy = bestTarget.y - bot.y;
     const dist = Math.hypot(dx, dy);
     const angleToTarget = Math.atan2(dy, dx);
+    const variant = bot.bossVariant ?? 'juggernaut';
+    const enraged = Boolean(bot.bossEnraged);
+    const speedScale = enraged ? 0.76 : 1.0;
 
-    bot.bossPhaseTimer = (bot.bossPhaseTimer ?? 2.0) - dt;
+    bot.bossPhaseTimer = (bot.bossPhaseTimer ?? 1.6) - dt;
     const phase = bot.bossPhase ?? 'idle';
 
-    if (phase === 'idle') {
-      if (bot.bossPhaseTimer <= 0) {
-        if (dist < 250 && bestHasLoS) {
-          bot.bossPhase = 'charge_windup';
-          bot.bossPhaseTimer = 0.85;
+    const idleInput = (
+      aim: number,
+      moveX = 0,
+      moveY = 0,
+      meleeHit = false,
+      dashTrigger = false
+    ): { input: InputFrame; bossActions?: BossAction[] } => ({
+      input: {
+        seq: mem.seq,
+        tick: 0,
+        moveX,
+        moveY,
+        aimAngle: aim,
+        fire: false,
+        reload: false,
+        swap: false,
+        grenade: false,
+        melee: meleeHit,
+        interact: false,
+        dash: dashTrigger,
+      },
+      bossActions,
+    });
+
+    if (variant === 'juggernaut') {
+      if (phase === 'idle') {
+        if (bot.bossPhaseTimer <= 0) {
+          if (dist < 130) {
+            bot.bossPhase = 'slam_windup';
+            bot.bossPhaseTimer = 0.85 * speedScale;
+            bot.bossTargetPoints = undefined;
+          } else if (dist < 280 && bestHasLoS) {
+            bot.bossPhase = 'charge_windup';
+            bot.bossPhaseTimer = 0.85 * speedScale;
+            bot.bossChargeAngle = angleToTarget;
+          } else {
+            bot.bossPhase = 'barrage_windup';
+            bot.bossPhaseTimer = 0.68 * speedScale;
+          }
+        }
+      } else if (phase === 'charge_windup') {
+        if ((bot.bossPhaseTimer ?? 0) > 0.36 * speedScale) {
           bot.bossChargeAngle = angleToTarget;
-        } else {
+        }
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = 'charging';
+          bot.bossPhaseTimer = enraged ? 0.48 : 0.42;
+        }
+        return idleInput(bot.bossChargeAngle ?? angleToTarget);
+      } else if (phase === 'charging') {
+        const ca = bot.bossChargeAngle ?? angleToTarget;
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = dist < 110 ? 'slam_windup' : 'barrage_windup';
+          bot.bossPhaseTimer = 0.68 * speedScale;
+        }
+        return idleInput(ca, Math.cos(ca), Math.sin(ca), dist < 48);
+      } else if (phase === 'slam_windup') {
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bossActions.push('slam');
           bot.bossPhase = 'barrage_windup';
-          bot.bossPhaseTimer = 0.65;
+          bot.bossPhaseTimer = 0.72 * speedScale;
+        }
+        return idleInput(angleToTarget);
+      } else if (phase === 'barrage_windup') {
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bossActions.push('radial');
+          bot.bossPhase = 'burst';
+          bot.bossPhaseTimer = (enraged ? 1.5 : 1.9) * speedScale;
+        }
+        return idleInput(angleToTarget);
+      } else if (phase === 'burst') {
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = 'idle';
+          bot.bossPhaseTimer = (enraged ? 1.1 : 1.5) * speedScale;
         }
       }
-    } else if (phase === 'charge_windup') {
-      // Lock angle during last 0.4s so player can sidestep
-      if ((bot.bossPhaseTimer ?? 0) > 0.4) {
-        bot.bossChargeAngle = angleToTarget;
-      }
-      if ((bot.bossPhaseTimer ?? 0) <= 0) {
-        bot.bossPhase = 'charging';
-        bot.bossPhaseTimer = 0.42;
-      }
-      return {
-        input: {
-          seq: mem.seq,
-          tick: 0,
-          moveX: 0,
-          moveY: 0,
-          aimAngle: bot.bossChargeAngle ?? angleToTarget,
-          fire: false,
-          reload: false,
-          swap: false,
-          grenade: false,
-          melee: false,
-          interact: false,
-          dash: false,
-        },
-      };
-    } else if (phase === 'charging') {
-      const ca = bot.bossChargeAngle ?? angleToTarget;
-      if ((bot.bossPhaseTimer ?? 0) <= 0) {
-        bot.bossPhase = 'barrage_windup';
-        bot.bossPhaseTimer = 0.7;
-      }
-      return {
-        input: {
-          seq: mem.seq,
-          tick: 0,
-          moveX: Math.cos(ca) * 1.0,
-          moveY: Math.sin(ca) * 1.0,
-          aimAngle: ca,
-          fire: false,
-          reload: false,
-          swap: false,
-          grenade: false,
-          melee: dist < 44,
-          interact: false,
-          dash: false,
-        },
-      };
-    } else if (phase === 'barrage_windup') {
-      if ((bot.bossPhaseTimer ?? 0) <= 0) {
-        bossRadialFire = true;
-        bot.bossPhase = 'burst';
-        bot.bossPhaseTimer = 1.9;
-      }
-      return {
-        input: {
-          seq: mem.seq,
-          tick: 0,
-          moveX: 0,
-          moveY: 0,
-          aimAngle: angleToTarget,
-          fire: false,
-          reload: false,
-          swap: false,
-          grenade: false,
-          melee: false,
-          interact: false,
-          dash: false,
-        },
-      };
-    } else if (phase === 'burst') {
-      if ((bot.bossPhaseTimer ?? 0) <= 0) {
+    } else if (variant === 'tempest') {
+      if (phase === 'idle') {
+        if (bot.bossPhaseTimer <= 0) {
+          if (dist < 170 || bestHasLoS) {
+            bot.bossPhase = 'volley_windup';
+            bot.bossPhaseTimer = 0.88 * speedScale;
+            bot.bossChargeAngle = angleToTarget;
+          } else {
+            bot.bossPhase = 'spiral';
+            bot.bossPhaseTimer = enraged ? 2.1 : 1.75;
+            bot.bossSubTimer = 0.05;
+            bot.bossSpiralAngle = angleToTarget;
+          }
+        }
+      } else if (phase === 'volley_windup') {
+        // Track target early, then lock laser sightlines so players can dodge
+        if ((bot.bossPhaseTimer ?? 0) > 0.34 * speedScale) {
+          bot.bossChargeAngle = angleToTarget;
+        }
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bossActions.push('volley');
+          bot.bossPhase = 'spiral';
+          bot.bossPhaseTimer = enraged ? 2.0 : 1.65;
+          bot.bossSubTimer = 0.1;
+          bot.bossSpiralAngle = bot.bossChargeAngle ?? angleToTarget;
+        }
+        return idleInput(bot.bossChargeAngle ?? angleToTarget);
+      } else if (phase === 'spiral') {
+        bot.bossSubTimer = (bot.bossSubTimer ?? 0.1) - dt;
+        bot.bossSpiralAngle = (bot.bossSpiralAngle ?? angleToTarget) + dt * (enraged ? 3.8 : 2.9);
+        if (bot.bossSubTimer <= 0) {
+          bossActions.push('spiral');
+          bot.bossSubTimer = enraged ? 0.14 : 0.19;
+        }
+        const orbitDir = mem.strafeDir;
+        const moveX = Math.cos(angleToTarget + (Math.PI / 2) * orbitDir) * 0.72;
+        const moveY = Math.sin(angleToTarget + (Math.PI / 2) * orbitDir) * 0.72;
+        const shouldBlink = dist < 115 && bot.dashCooldown <= 0;
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = 'idle';
+          bot.bossPhaseTimer = (enraged ? 1.0 : 1.45) * speedScale;
+        }
+        return idleInput(bot.bossSpiralAngle ?? angleToTarget, moveX, moveY, false, shouldBlink);
+      } else {
         bot.bossPhase = 'idle';
-        bot.bossPhaseTimer = 1.6;
+        bot.bossPhaseTimer = 0.8;
+      }
+    } else {
+      // 'pyro' — Vulcan Pyro: Cluster Mortar Barrage + Sweeping Flame Cone + Fire Ring
+      if (phase === 'idle') {
+        if (bot.bossPhaseTimer <= 0) {
+          if (dist < 220 && bestHasLoS) {
+            bot.bossPhase = 'cone_windup';
+            bot.bossPhaseTimer = 0.75 * speedScale;
+            bot.bossChargeAngle = angleToTarget;
+          } else {
+            bossActions.push('mortar_lock');
+            bot.bossPhase = 'mortar_windup';
+            bot.bossPhaseTimer = enraged ? 1.15 : 1.35;
+          }
+        }
+      } else if (phase === 'mortar_windup') {
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = 'cone_windup';
+          bot.bossPhaseTimer = 0.7 * speedScale;
+          bot.bossChargeAngle = angleToTarget;
+        }
+        return idleInput(angleToTarget);
+      } else if (phase === 'cone_windup') {
+        if ((bot.bossPhaseTimer ?? 0) > 0.25 * speedScale) {
+          bot.bossChargeAngle = angleToTarget;
+        }
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = 'cone_fire';
+          bot.bossPhaseTimer = enraged ? 1.45 : 1.25;
+          bot.bossSubTimer = 0.02;
+        }
+        return idleInput(bot.bossChargeAngle ?? angleToTarget);
+      } else if (phase === 'cone_fire') {
+        const baseA = bot.bossChargeAngle ?? angleToTarget;
+        const duration = enraged ? 1.45 : 1.25;
+        const progress = Math.max(0, Math.min(1, 1 - (bot.bossPhaseTimer ?? 0) / duration));
+        const sweepAngle = baseA + Math.sin(progress * Math.PI * 2) * (enraged ? 0.58 : 0.45);
+        bot.bossSubTimer = (bot.bossSubTimer ?? 0.08) - dt;
+        if (bot.bossSubTimer <= 0) {
+          bossActions.push('cone');
+          bot.bossSubTimer = enraged ? 0.1 : 0.14;
+        }
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bot.bossPhase = 'barrage_windup';
+          bot.bossPhaseTimer = 0.65 * speedScale;
+        }
+        return idleInput(sweepAngle, Math.cos(angleToTarget) * 0.25, Math.sin(angleToTarget) * 0.25);
+      } else if (phase === 'barrage_windup') {
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bossActions.push('radial');
+          bot.bossPhase = 'burst';
+          bot.bossPhaseTimer = (enraged ? 1.2 : 1.55) * speedScale;
+        }
+        return idleInput(angleToTarget);
+      } else if (phase === 'burst') {
+        if ((bot.bossPhaseTimer ?? 0) <= 0) {
+          bossActions.push('mortar_lock');
+          bot.bossPhase = 'mortar_windup';
+          bot.bossPhaseTimer = enraged ? 1.15 : 1.35;
+        }
+      } else {
+        bot.bossPhase = 'idle';
+        bot.bossPhaseTimer = 0.8;
       }
     }
   }
@@ -399,6 +511,6 @@ export function computeBotInput(
       interact: false,
       dash,
     },
-    bossRadialFire,
+    bossActions,
   };
 }

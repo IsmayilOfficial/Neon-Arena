@@ -27,6 +27,28 @@ export type TeamId = 0 | 1 | 2; // 0 = neutral/FFA, 1 = Alpha (Cyan), 2 = Bravo 
 export type WeaponId = 'assault_rifle' | 'pistol' | 'shotgun' | 'plasma_launcher' | 'sniper';
 export type PickupType = 'weapon' | 'ammo' | 'health' | 'speed' | 'overshield';
 export type EnemyArchetype = 'chaser' | 'shooter' | 'tank' | 'boss';
+
+export type BossVariant = 'juggernaut' | 'tempest' | 'pyro';
+
+export type BossPhase =
+  | 'idle'
+  | 'charge_windup'
+  | 'charging'
+  | 'barrage_windup'
+  | 'burst'
+  | 'slam_windup'
+  | 'volley_windup'
+  | 'spiral'
+  | 'mortar_windup'
+  | 'cone_windup'
+  | 'cone_fire';
+
+export interface BossTargetPoint {
+  x: number;
+  y: number;
+  radius: number;
+  progress: number;
+}
 export type UpgradeId =
   | 'fast_reload'
   | 'max_shield'
@@ -167,9 +189,14 @@ export interface PlayerState {
   lastProcessedSeq: number;
   upgrades: PlayerUpgrades;
   // Boss telemetry
-  bossPhase?: 'idle' | 'charge_windup' | 'charging' | 'barrage_windup' | 'burst';
+  bossVariant?: BossVariant;
+  bossEnraged?: boolean;
+  bossPhase?: BossPhase;
   bossPhaseTimer?: number;
   bossChargeAngle?: number;
+  bossSubTimer?: number;
+  bossSpiralAngle?: number;
+  bossTargetPoints?: BossTargetPoint[];
 }
 
 export interface ProjectileState {
@@ -244,7 +271,9 @@ export type GameEvent =
   | { type: 'killstreak'; playerId: string; playerName: string; label: string; tier: number }
   | { type: 'pickup'; x: number; y: number; playerId: string; label: string }
   | { type: 'flag'; team: 1 | 2; action: 'taken' | 'dropped' | 'returned' | 'captured'; actorName: string }
-  | { type: 'wave'; wave: number; boss: boolean }
+  | { type: 'wave'; wave: number; boss: boolean; bossName?: string; bossVariant?: BossVariant }
+  | { type: 'boss_enrage'; bossId: string; name: string; variant: BossVariant; x: number; y: number }
+  | { type: 'boss_slam'; x: number; y: number; radius: number; color: string }
   | { type: 'upgrade_picked'; playerId: string; upgradeId: UpgradeId; title: string };
 
 export interface InputFrame {
